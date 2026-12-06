@@ -35,22 +35,22 @@ if ! command -v zstd >/dev/null 2>&1 || ! dpkg -s libgmp-dev libssl-dev >/dev/nu
 fi
 mkdir -p /opt /tmp/bins /tmp/workloads /tmp/eest
 PIDS=()
-curl -fsS "$ZIG_URL" | zstd -dcq | tar -xf - -C / &
+curl -fsS "$ZIG_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C / &
 PIDS+=($!)
-curl -fsS "$DEPS_URL" | zstd -dcq | tar -xf - -C /opt &
+curl -fsS "$DEPS_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /opt &
 PIDS+=($!)
 if [[ "$NEED_EEST" == "1" ]]; then
-  curl -fsS "$EEST_URL" | zstd -dcq | tar -xf - -C /tmp/eest &
+  curl -fsS "$EEST_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp/eest &
   PIDS+=($!)
 fi
 if [[ "$NEED_BENCH" == "1" ]]; then
-  curl -fsS "$GUIL_URL" | zstd -dcq | tar -xf - -C /tmp/bins &
+  curl -fsS "$GUIL_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp/bins &
   PIDS+=($!)
-  curl -fsS "$W45_URL" | zstd -dcq | tar -xf - -C /tmp &
+  curl -fsS "$W45_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp &
   PIDS+=($!)
 fi
 if [[ "$USE_BUILD_CACHE" == "1" ]]; then
-  (curl -fsS "$BUILD_URL" 2>/dev/null | zstd -dcq | tar -xf - -C /work || true) &
+  (curl -fsS "$BUILD_URL" 2>/dev/null | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /work || true) &
   PIDS+=($!)
 fi
 for p in "${PIDS[@]}"; do wait "$p"; done
