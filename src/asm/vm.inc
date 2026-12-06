@@ -919,6 +919,111 @@ HANDLER h_dup_add_mload
     NEXT2
 
 // ---- KECCAK256 ----
+// Hashes of 32- and 64-byte inputs (mapping and array slots) are remembered
+// in a per-thread, two-way set-associative memo keyed by the exact input
+// bytes: 2048 sets of two 128-byte entries.
+//   entry: key bytes [0,64)  hash limbs [64,96)  tag [96,104)
+// The tag is the memo epoch shifted left 8, plus the input length, so a hit
+// needs the same length, the same bytes and the current epoch. A zeroed entry
+// never matches. gx_cache_reset starts a new epoch, which empties the memo.
+#define KC_SETS_LOG2 11
+#define KC_HASH  64
+#define KC_TAG   96
+// Hit: load the hash from entry rdi. Compare `bytes` bytes of the key.
+.macro KC_PROBE bytes, miss
+    cmp [rdi+KC_TAG], rdx
+    jne \miss
+    vmovdqu ymm0, [rsi]
+    vpcmpeqb ymm0, ymm0, [rdi]
+  .if \bytes == 64
+    vmovdqu ymm1, [rsi+32]
+    vpcmpeqb ymm1, ymm1, [rdi+32]
+    vpand ymm0, ymm0, ymm1
+  .endif
+    vpmovmskb eax, ymm0
+    cmp eax, -1
+    jne \miss
+.endm
+.macro KC_LOOKUP bytes
+    // rsi = input. Mix its limbs into a set index.
+    mov rax, [rsi]
+    rorx rcx, [rsi+8], 51
+    xor rax, rcx
+    rorx rcx, [rsi+16], 35
+    xor rax, rcx
+    rorx rcx, [rsi+24], 23
+    xor rax, rcx
+  .if \bytes == 64
+    rorx rcx, [rsi+32], 7
+    xor rax, rcx
+    rorx rcx, [rsi+40], 43
+    xor rax, rcx
+    rorx rcx, [rsi+48], 17
+    xor rax, rcx
+    rorx rcx, [rsi+56], 59
+    xor rax, rcx
+  .endif
+    mov rcx, 0x9e3779b97f4a7c15
+    imul rax, rcx
+    shr rax, 64 - KC_SETS_LOG2
+    shl rax, 8
+    mov rdi, qword ptr fs:[0]
+    mov rdx, [rdi + keccak_epoch@TPOFF]
+    lea rdi, [rdi + rax + keccak_memo@TPOFF]
+    or rdx, \bytes
+    KC_PROBE \bytes, 3f
+    jmp 5f
+3:
+    add rdi, 128
+    KC_PROBE \bytes, 4f
+    jmp 5f
+4:
+    // Miss: hash, then insert as the first way, moving the old first way
+    // to the second.
+    vzeroupper
+    sub rdi, 128
+    push rdi
+    push rdx
+    push rsi
+    mov rdi, rsi
+    mov esi, \bytes
+    lea rdx, [r14+S_U]
+    call gx_keccak256
+    pop rsi
+    pop rdx
+    pop rdi
+    movbe r11, [r14+S_U]
+    movbe r10, [r14+S_U+8]
+    movbe r9, [r14+S_U+16]
+    movbe r8, [r14+S_U+24]
+    vmovdqu ymm0, [rdi]
+    vmovdqu ymm1, [rdi+32]
+    vmovdqu ymm2, [rdi+64]
+    vmovdqu ymm3, [rdi+96]
+    vmovdqu [rdi+128], ymm0
+    vmovdqu [rdi+160], ymm1
+    vmovdqu [rdi+192], ymm2
+    vmovdqu [rdi+224], ymm3
+    vmovdqu ymm0, [rsi]
+    vmovdqu [rdi], ymm0
+  .if \bytes == 64
+    vmovdqu ymm1, [rsi+32]
+    vmovdqu [rdi+32], ymm1
+  .endif
+    vzeroupper
+    mov [rdi+KC_HASH], r8
+    mov [rdi+KC_HASH+8], r9
+    mov [rdi+KC_HASH+16], r10
+    mov [rdi+KC_HASH+24], r11
+    mov [rdi+KC_TAG], rdx
+    sub rbx, 32
+    NEXT
+5:
+    vzeroupper
+    LOADTOP rdi, KC_HASH
+    sub rbx, 32
+    NEXT
+.endm
 HANDLER op_keccak
     mov rax, [rbx-24]
     or rax, [rbx-16]
@@ -944,7 +1049,12 @@ HANDLER op_keccak
     add rax, rax
     sub r13, rax
     jb h_fail
-    lea rdi, [r15+r8]
+    lea rsi, [r15+r8]
+    cmp r9, 64
+    je .Lkeccak_64
+    cmp r9, 32
+    je .Lkeccak_32
+    mov rdi, rsi
     mov rsi, r9
     lea rdx, [r14+S_U]
     call gx_keccak256
@@ -961,6 +1071,29 @@ HANDLER op_keccak
     mov r8, 0x7bfad8045d85a470
     sub rbx, 32
     NEXT
+.Lkeccak_32:
+    KC_LOOKUP 32
+.Lkeccak_64:
+    KC_LOOKUP 64
+
+// void gx_cache_reset(void): forget this thread's KECCAK memo and MULMOD
+// reciprocal, as a freshly constructed EVM would start.
+    .globl gx_cache_reset
+    .type gx_cache_reset, @function
+    .p2align 4
+gx_cache_reset:
+    mov rax, qword ptr fs:[0]
+    add qword ptr [rax + keccak_epoch@TPOFF], 256
+    mov qword ptr [rax + mulmod_cache@TPOFF + 24], 0
+    ret
+    .size gx_cache_reset, . - gx_cache_reset
+    .section .tbss, "awT", @nobits
+    .p2align 6
+keccak_memo:
+    .zero 128 * 2 * (1 << KC_SETS_LOG2)
+keccak_epoch:
+    .zero 8
+    .text
 
 // ---- Environment ----
 .macro PUSH_W base, off

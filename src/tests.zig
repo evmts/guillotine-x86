@@ -9,6 +9,7 @@ const trie = @import("trie.zig");
 const c = evm.c;
 const U = evm.U;
 
+extern fn gx_cache_reset() callconv(.c) void;
 extern fn __gmpn_tdiv_qr(q: [*]u64, r: [*]u64, qxn: c_long, n: [*]const u64, nn: c_long, d: [*]const u64, dn: c_long) void;
 extern fn __gmpn_mul_n(r: [*]u64, a: [*]const u64, b: [*]const u64, n: c_long) void;
 extern fn __gmpn_add_n(r: [*]u64, a: [*]const u64, b: [*]const u64, n: c_long) u64;
@@ -419,6 +420,49 @@ fn keccaks() void {
     p.op(1);
     p.op(0);
     p.op(0xf3);
+    // The 32- and 64-byte memo: repeated and distinct inputs, both ways of
+    // a set, and a reset.
+    for (0..3) |round| {
+        var q = Prog{};
+        var want: [64]U = undefined;
+        var n: usize = 0;
+        for (0..40) |i| {
+            const key: U = @as(U, i % 13) *% 0x9e3779b97f4a7c15f39cc0605cedc835 +% round / 2;
+            var image: [64]u8 = undefined;
+            evm.store(image[0..32], key);
+            evm.store(image[32..64], key ^ 7);
+            q.push(key);
+            q.op(0x5f);
+            q.op(0x52);
+            q.push(key ^ 7);
+            q.op(0x60);
+            q.op(32);
+            q.op(0x52);
+            q.op(0x60);
+            q.op(if (i % 2 == 0) 32 else 64);
+            q.op(0x5f);
+            q.op(0x20);
+            q.op(0x61);
+            q.op(@intCast((0x100 + n * 32) >> 8));
+            q.op(@intCast((0x100 + n * 32) & 0xff));
+            q.op(0x52);
+            want[n] = evm.keccak(if (i % 2 == 0) image[0..32] else image[0..64]);
+            n += 1;
+        }
+        q.op(0x61);
+        q.op(@intCast((n * 32) >> 8));
+        q.op(@intCast((n * 32) & 0xff));
+        q.op(0x61);
+        q.op(1);
+        q.op(0);
+        q.op(0xf3);
+        for ([_]host.Tier{ .t0, .t1 }) |tier| {
+            const r = run(q.buf[0..q.n], tier, 10_000_000);
+            expect(r.status == 1 and r.output.len == 32 * n, "keccak memo ran");
+            for (want[0..n], 0..) |w, i| expect(evm.load(r.output[32 * i ..][0..32]) == w, "keccak memo value");
+        }
+        if (round == 1) gx_cache_reset();
+    }
     var w32: [32]u8 = undefined;
     evm.store(&w32, 0x1122334455);
     for ([_]host.Tier{ .t0, .t1 }) |tier| {

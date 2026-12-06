@@ -18,6 +18,11 @@ const Value = json.Value;
 const get = json.get;
 const field = json.field;
 
+/// Empties the per-thread KECCAK memo and MULMOD reciprocal cache. Cold
+/// samples call it so that each one starts like a freshly constructed EVM;
+/// warm samples keep the caches, like a long-lived one.
+extern fn gx_cache_reset() callconv(.c) void;
+
 fn eq(a: [*:0]const u8, b: [*:0]const u8) bool {
     return c.strcmp(a, b) == 0;
 }
@@ -113,6 +118,7 @@ fn runTrace(out: *c.FILE, root: *const Value, mode: [*:0]const u8, cold: bool, p
         // The timed pass runs the normal, uninstrumented interpreter.
         _ = prime(&cache, root, limit, cold);
         const f = setup(&world, root, if (cold) null else &cache);
+        if (cold) gx_cache_reset();
         const started = c.now();
         timed = call(&world, f, limit);
         wall = c.now() - started;
@@ -229,6 +235,7 @@ fn run(args: *Args) c_int {
     while (k < max) : (k += 1) {
         var world: World = undefined;
         const frame = setup(&world, root, if (cold) null else &cache);
+        if (cold) gx_cache_reset();
         const started = c.now();
         const r = call(&world, frame, limit);
         const dt = c.now() - started;
