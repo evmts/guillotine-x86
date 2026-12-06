@@ -98,6 +98,11 @@ const fusion: [H.COUNT]?[*:0]const u8 = blk: {
     t[H.DUP_ISZERO_JUMPI] = "DUP_ISZERO_PUSH_JUMPI";
     t[H.MUL_ADD] = "MUL_ADD";
     t[H.PUSH_PUSH] = "PUSH_PUSH";
+    t[H.SWAP_POP] = "SWAP_POP";
+    for (analysis.BINOP_NAMES, 0..) |n, i| {
+        t[H.WBIN + 2 * i] = "PUSH_WIDE_" ++ n;
+        t[H.WBIN + 2 * i + 1] = "PUSH_WIDE_SWAP1_" ++ n;
+    }
     break :blk t;
 };
 

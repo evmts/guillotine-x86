@@ -8,7 +8,8 @@ import subprocess
 import sys
 
 X86 = "/work/zig-out/bin/guillotine-x86-bench"
-SUITE = "/tmp/hillclimb/workloads/dev"
+import os
+SUITE = os.getenv("SUITE", "/tmp/hillclimb/workloads/dev")
 
 
 def profile(binary, engine, path, mode):
@@ -50,7 +51,7 @@ def main():
         ops = max(1, a["total_evm_ops"])
         print(f"\n{name} [{mode}] ops={a['total_evm_ops']} gas={a['gas_used']}")
         print(f"  x86: wall={aw} ns/op={aw/ops:.2f} disp={a['total_dispatches']} t0={a['tier0_ops']} "
-              f"promo={a['tier_promotions']} blocks={a['blocks_compiled']} proofs={a['jumpdest_proofs']}")
+              f"promo={a['tier_promotions']} blocks={a['blocks_compiled']} proofs={a['jumpdest_proofs']} compile_ns={a['compile_ns']}")
         if b:
             print(f"  {peer[11:]}: wall={bw} ns/op={bw/ops:.2f} disp={b['total_dispatches']} t0={b['tier0_ops']} "
                   f"promo={b['tier_promotions']} blocks={b['blocks_compiled']}  ratio x86/peer={aw/max(1,bw):.2f}")

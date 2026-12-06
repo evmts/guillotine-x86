@@ -359,6 +359,47 @@ fn arithmetic() void {
         }
         check(&p, want[0..n], "fused arithmetic, deep forms");
 
+        // Wide PUSH fused with every operation, SWAPn+POP, and the MUL shapes.
+        p = Prog{};
+        n = 0;
+        for (analysis.BINOPS) |op| {
+            p.push(b);
+            p.push(a | (@as(U, 1) << 40));
+            p.op(op);
+            p.keep();
+            want[n] = reference(op, a | (@as(U, 1) << 40), b);
+            n += 1;
+            p.push(a);
+            p.push(b | (@as(U, 1) << 40));
+            p.op(0x90);
+            p.op(op);
+            p.keep();
+            want[n] = reference(op, a, b | (@as(U, 1) << 40));
+            n += 1;
+        }
+        p.push(a);
+        p.push(b);
+        p.push(m);
+        p.push(x);
+        p.op(0x92);
+        p.op(0x50);
+        p.keep();
+        p.keep();
+        p.keep();
+        want[n] = m;
+        want[n + 1] = b;
+        want[n + 2] = x;
+        n += 3;
+        for ([_][2]U{ .{ a >> 192, b }, .{ a, b >> 192 }, .{ a >> 200, b >> 210 } }) |pair| {
+            p.push(pair[1]);
+            p.push(pair[0]);
+            p.op(0x02);
+            p.keep();
+            want[n] = gmpMul(pair[0], pair[1]);
+            n += 1;
+        }
+        check(&p, want[0..n], "wide fusions");
+
         // MULMOD over one wide modulus (the cached Barrett path), with edge
         // moduli and operands at and above the modulus.
         p = Prog{};

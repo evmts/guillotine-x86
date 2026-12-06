@@ -269,31 +269,53 @@ HANDLER dup_SUB
     mov r9, rax
     mov r10, rdi
 .endm
+// top *= [rsi], choosing the cheapest of three shapes: a 64-bit [rsi], a
+// 64-bit top, or the general 4x4 product. Clobbers rax rcx rdx rdi.
+.macro MUL_ANY
+    mov rax, [rsi+8]
+    or rax, [rsi+16]
+    or rax, [rsi+24]
+    jnz 2f
+    mov rdx, [rsi]
+    mulx rax, r8, r8
+    mulx rcx, r9, r9
+    imul r11, rdx
+    add r9, rax
+    mulx rax, r10, r10
+    adc r10, rcx
+    adc r11, rax
+    jmp 9f
+2:
+    mov rax, r9
+    or rax, r10
+    or rax, r11
+    jnz 3f
+    mov rdx, r8
+    mulx rax, r8, [rsi]
+    mulx rcx, r9, [rsi+8]
+    mov r11, rdx
+    imul r11, [rsi+24]
+    add r9, rax
+    mulx rax, r10, [rsi+16]
+    adc r10, rcx
+    adc r11, rax
+    jmp 9f
+3:
+    push rbp
+    MUL4 [rsi], [rsi+8], [rsi+16], [rsi+24]
+    pop rbp
+9:
+.endm
     .p2align 4
 mul_mem:
-    MUL4 [rsi], [rsi+8], [rsi+16], [rsi+24]
+    MUL_ANY
     ret
 
 HANDLER op_MUL
     lea rsi, [rbx-32]
     sub rbx, 32
 HANDLER core_MUL
-    mov rax, r9
-    or rax, r10
-    or rax, r11
-    or rax, [rsi+8]
-    or rax, [rsi+16]
-    or rax, [rsi+24]
-    jnz 1f
-    mov rax, r8
-    mul qword ptr [rsi]
-    mov r8, rax
-    mov r9, rdx
-    NEXT
-1:
-    push rbp
-    MUL4 [rsi], [rsi+8], [rsi+16], [rsi+24]
-    pop rbp
+    MUL_ANY
     NEXT
     .set rcore_MUL, core_MUL
 // k * top: one mulx chain.
@@ -1674,6 +1696,25 @@ HANDLER op_signextend
 1:
     DROP 1
     NEXT
+
+// PUSH of a value wider than 32 bits, fused with any binary operation. The
+// four limbs sit in the schedule right after the handler address and are used
+// in place as the memory operand.
+.macro GEN_WIDE name
+// PUSH w, OP: a = w, b = top
+HANDLER wimm_\name
+    lea rsi, [r12+8]
+    add r12, 32
+    jmp rcore_\name
+// PUSH w, SWAP1, OP: a = top, b = w
+HANDLER wrimm_\name
+    lea rsi, [r12+8]
+    add r12, 32
+    jmp core_\name
+.endm
+  .irp name, ADD, MUL, SUB, DIV, SDIV, MOD, SMOD, LT, GT, SLT, SGT, EQ, AND, OR, XOR, BYTE, SHL, SHR, SAR
+GEN_WIDE \name
+  .endr
 
 RCORE_SWAP DIV
 RCORE_SWAP SDIV

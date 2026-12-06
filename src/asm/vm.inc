@@ -550,6 +550,16 @@ HANDLER h_popn
 HANDLER h_swap1_pop
     sub rbx, 32
     NEXT
+// SWAPn, POP for n >= 2: the top word lands in slot n and the word below
+// the top becomes the top. Operand: -32n.
+HANDLER h_swap_pop
+    movsxd rax, dword ptr [r12+8]
+    mov [rbx+rax], r8
+    mov [rbx+rax+8], r9
+    mov [rbx+rax+16], r10
+    mov [rbx+rax+24], r11
+    DROP 1
+    NEXT2
 HANDLER op_dup1
     SPILL
     NEXT
@@ -921,12 +931,12 @@ HANDLER h_dup_add_mload
 // ---- KECCAK256 ----
 // Hashes of 32- and 64-byte inputs (mapping and array slots) are remembered
 // in a per-thread, two-way set-associative memo keyed by the exact input
-// bytes: 2048 sets of two 128-byte entries.
+// bytes: 8192 sets of two 128-byte entries.
 //   entry: key bytes [0,64)  hash limbs [64,96)  tag [96,104)
 // The tag is the memo epoch shifted left 8, plus the input length, so a hit
 // needs the same length, the same bytes and the current epoch. A zeroed entry
 // never matches. gx_cache_reset starts a new epoch, which empties the memo.
-#define KC_SETS_LOG2 11
+#define KC_SETS_LOG2 13
 #define KC_HASH  64
 #define KC_TAG   96
 // Hit: load the hash from entry rdi. Compare `bytes` bytes of the key.
@@ -1407,9 +1417,12 @@ gx_handlers:
     .quad h_dup_dup_lt_jumpi_m, h_dup_dup_gt_jumpi_m, h_dup_dup_eq_jumpi_m
     .quad h_push_swap1_div, h_mul_add, h_swap1_pop, h_countdown_m
     .quad h_wide_add, h_wide_and, h_wide_or, h_wide_xor
-    .quad h_dup_shift_xor, h_dup_iszero_jumpi_m, h_push_push
+    .quad h_dup_shift_xor, h_dup_iszero_jumpi_m, h_push_push, h_swap_pop
   .irp name, ADD, MUL, SUB, DIV, SDIV, MOD, SMOD, LT, GT, SLT, SGT, EQ, AND, OR, XOR, BYTE, SHL, SHR, SAR
     .quad imm_\name, dup_\name, swap_\name, rimm_\name
+  .endr
+  .irp name, ADD, MUL, SUB, DIV, SDIV, MOD, SMOD, LT, GT, SLT, SGT, EQ, AND, OR, XOR, BYTE, SHL, SHR, SAR
+    .quad wimm_\name, wrimm_\name
   .endr
     .quad h_prof
 gx_handlers_end:

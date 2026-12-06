@@ -54,10 +54,14 @@ pub const H = struct {
     pub const DUP_SHIFT_XOR = 288;
     pub const DUP_ISZERO_JUMPI = 289;
     pub const PUSH_PUSH = 290;
+    pub const SWAP_POP = 291;
     /// Four fused forms per binary operation: PUSH+OP, DUPn+OP, SWAPn+OP,
     /// PUSH+SWAP1+OP.
-    pub const BIN = 291;
-    pub const PROF = BIN + 4 * BINOPS.len;
+    pub const BIN = 292;
+    /// Two more per binary operation for a PUSH wider than 32 bits:
+    /// PUSH+OP and PUSH+SWAP1+OP.
+    pub const WBIN = BIN + 4 * BINOPS.len;
+    pub const PROF = WBIN + 2 * BINOPS.len;
     pub const COUNT = PROF + 1;
 };
 pub const BINOPS = [_]u8{ 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x10, 0x11, 0x12, 0x13, 0x14, 0x16, 0x17, 0x18, 0x1a, 0x1b, 0x1c, 0x1d };
@@ -446,6 +450,20 @@ fn region(s: *Schedule, code: []const u8, fork: u32, start: usize) u32 {
                 b.out -= 1;
                 const l: [4]u64 = @bitCast(imm);
                 for (l) |x| b.raw(x);
+            } else if (imm > 0xffffffff and b.fusable(nb)) {
+                b.use(nb);
+                b.emit(@intCast(H.WBIN + (fused[nb] - H.BIN) / 2), 0, 0);
+                b.out -= 1;
+                const l: [4]u64 = @bitCast(imm);
+                for (l) |x| b.raw(x);
+            } else if (imm > 0xffffffff and nb == 0x90 and b.fusable(after)) {
+                b.use(nb);
+                b.use(after);
+                b.emit(@intCast(H.WBIN + (fused[after] - H.BIN) / 2 + 1), 0, 0);
+                b.out -= 1;
+                const l: [4]u64 = @bitCast(imm);
+                for (l) |x| b.raw(x);
+                pc += 1;
             } else {
                 pc = next;
                 if (imm <= 0xffffffff) {
@@ -559,6 +577,11 @@ fn region(s: *Schedule, code: []const u8, fork: u32, start: usize) u32 {
             } else if (op == 0x90 and nb == 0x50) {
                 b.use(nb);
                 b.emit(H.SWAP1_POP, 0, 0);
+                pc += 1;
+            } else if (!dup and nb == 0x50) {
+                const nth: i32 = op - 0x8f;
+                b.use(nb);
+                b.emit(H.SWAP_POP, @intCast(nth), @bitCast(-32 * nth));
                 pc += 1;
             } else if (dup and nb == 1 and third == 0x51) {
                 b.use(nb);
