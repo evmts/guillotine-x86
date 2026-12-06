@@ -407,6 +407,20 @@ fn arithmetic() void {
             want[n] = gmpMul(pair[0], pair[1]);
             n += 1;
         }
+        // DUP1, PUSH1 k, SHL or SHR, XOR.
+        for ([_]u8{ 0, 1, 7, 63, 64, 100, 255 }) |shift| {
+            for ([_]u8{ 0x1b, 0x1c }) |op| {
+                p.push(a);
+                p.op(0x80);
+                p.op(0x60);
+                p.op(shift);
+                p.op(op);
+                p.op(0x18);
+                p.keep();
+                want[n] = a ^ reference(op, shift, a);
+                n += 1;
+            }
+        }
         check(&p, want[0..n], "wide fusions");
 
         // MULMOD over one wide modulus (the cached Barrett path), with edge
@@ -548,19 +562,20 @@ fn tiers() void {
         const r = host.invoke(&world, .{ .self = a, .gas = 100 }, 300, 241);
         expect(r.status == 1 and r.output.len == 32 and evm.load(r.output) == 5 and r.gas == 66, "small program");
     }
-    // Code under 512 bytes gets a schedule on its first call.
+    // Code under 32 bytes gets a schedule on its first call.
     expect(a.schedule != null, "small code is scheduled");
-    // Zero padding makes code start in Tier 0.
-    var padded: [8192]u8 = undefined;
+    // Zero padding to 1,024 bytes makes code start in Tier 0: it needs 32
+    // units of heat, two per call and one per taken jump.
+    var padded: [2048]u8 = undefined;
     @memset(&padded, '0');
     // A 0x5b byte inside PUSH data is not a jump target in either tier.
     const bad = evm.account(&world, 303);
     bad.exists = true;
     @memcpy(padded[0..10], "600456605b");
     evm.setCode(bad, hexcode(&padded));
-    for (0..6) |i| {
+    for (0..20) |i| {
         expect(host.invoke(&world, .{ .self = bad, .gas = 100 }, 303, 241).status == 0, "jump into push data fails");
-        expect((bad.schedule == null) == (i < 4), "schedule appears with heat");
+        expect((bad.schedule == null) == (i < 16), "schedule appears with heat");
     }
     // Count to 100. The small copy runs in Tier 1. The padded copy starts in
     // Tier 0 and moves to Tier 1 at a later jump. Both must agree.

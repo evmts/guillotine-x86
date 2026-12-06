@@ -87,11 +87,13 @@ inline fn hasOperand(h: u32) bool {
     };
 }
 
-// Tier 0 heat is two per call and one per taken jump. Code gets a schedule,
-// and with it per-target visit counts, once its heat reaches one unit per 512
-// bytes. Below that, clearing the map would cost more than it saves.
+// Tier 0 heat is two per call, one per taken jump and sixteen per loop
+// back-edge (see .Lt0_take in src/asm/vm.inc). Code gets a schedule, and with
+// it per-target visit counts, once its heat reaches one unit per 32 bytes. Below that, creating the map and compiling regions costs more than
+// it saves: measured on one-shot calls into large deployed contracts, Tier 0
+// alone beat a lower threshold by 20 to 30 percent.
 pub const CALL_HEAT = 2;
-pub const HEAT_SHIFT = 9;
+pub const HEAT_SHIFT = 5;
 pub const MAX_SCHEDULED = 49152;
 /// A region stops at the first conditional jump this many bytes past its
 /// entry, so a hot loop header does not drag a long cold tail into the schedule.

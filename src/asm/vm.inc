@@ -390,9 +390,26 @@ HANDLER t0_jump
     lea edx, [rax+1]
     mov [r14+C_PROVEN+rcx*4], edx
 1:
+    // Heat: one unit for a taken jump, sixteen for a loop back-edge, which
+    // is a backward jump whose target was pushed right before it (PUSH1 or
+    // PUSH2). Subroutine returns also go backward, but through a computed
+    // target, and say nothing about how often this code will run again.
     mov rcx, [r14+C_HEAT]
     mov edx, [rcx]
-    inc edx
+    mov edi, 1
+    cmp rax, rbp
+    jae 3f
+    cmp rbp, 4
+    jb 3f
+    mov rsi, [r14+C_CODE]
+    cmp byte ptr [rsi+rbp-4], 0x61
+    je 4f
+    cmp byte ptr [rsi+rbp-3], 0x60
+    jne 3f
+4:
+    mov edi, 16
+3:
+    add edx, edi
     mov [rcx], edx
     cmp edx, [r14+C_THRESH]
     jb 2f
@@ -1401,12 +1418,54 @@ WIDE and, and, and
 WIDE or, or, or
 WIDE xor, xor, xor
 // DUP1, PUSH1 k, SHL or SHR, XOR: x ^ (x << k) or x ^ (x >> k).
+// For 0 < k < 64 everything stays in registers; each limb only needs its
+// neighbor's original value, so the limbs are updated in dependency order.
 HANDLER h_dup_shift_xor
+    mov ecx, [r12+8]
+    lea eax, [rcx-1]
+    cmp eax, 62
+    ja 3f
+    mov edx, 64
+    sub edx, ecx
+    cmp word ptr [r12+12], 0x1b
+    je 1f
+    shrx rax, r8, rcx
+    shlx rsi, r9, rdx
+    or rax, rsi
+    xor r8, rax
+    shrx rax, r9, rcx
+    shlx rsi, r10, rdx
+    or rax, rsi
+    xor r9, rax
+    shrx rax, r10, rcx
+    shlx rsi, r11, rdx
+    or rax, rsi
+    xor r10, rax
+    shrx rax, r11, rcx
+    xor r11, rax
+    NEXT2
+1:
+    shlx rax, r11, rcx
+    shrx rsi, r10, rdx
+    or rax, rsi
+    xor r11, rax
+    shlx rax, r10, rcx
+    shrx rsi, r9, rdx
+    or rax, rsi
+    xor r10, rax
+    shlx rax, r9, rcx
+    shrx rsi, r8, rdx
+    or rax, rsi
+    xor r9, rax
+    shlx rax, r8, rcx
+    xor r8, rax
+    NEXT2
+3:
+    // k = 0 or k >= 64: shift a copy through the general routine.
     mov [r14+S_B], r8
     mov [r14+S_B+8], r9
     mov [r14+S_B+16], r10
     mov [r14+S_B+24], r11
-    mov ecx, [r12+8]
     cmp word ptr [r12+12], 0x1b
     jne 1f
     call shl256
