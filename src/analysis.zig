@@ -245,7 +245,7 @@ pub var stat_proofs: u64 = 0;
 
 /// Create an empty schedule. Item space for the worst case is reserved but
 /// stays untouched until a region is compiled into it.
-pub fn compileCode(ar: *evm.Arena, code: []const u8) ?*Schedule {
+pub fn compileCode(ar: *evm.Arena, code: []const u8, fork: u32) ?*Schedule {
     if (code.len > MAX_SCHEDULED) return null;
     const n = code.len;
     const s = evm.create(ar, Schedule);
@@ -256,6 +256,7 @@ pub fn compileCode(ar: *evm.Arena, code: []const u8) ?*Schedule {
     @memset(map, UNSEEN);
     s.map = map.ptr;
     s.count = 0;
+    s.fork = fork;
     s.profile = profiling;
     return s;
 }

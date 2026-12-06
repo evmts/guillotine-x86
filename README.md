@@ -17,7 +17,8 @@ All results are from Cloudflare Containers (AMD EPYC, 4 vCPU), built with `-Dcpu
 | Unit tests: Keccak differential, tier switching, GMP-differential 256-bit arithmetic through every handler form | pass |
 | Precompile tests with known answers and library cross-checks | pass |
 | Canonical `--trace` and `--trace-profile` checks (`tests/trace.py`) | pass |
-| 214-workload fleet composite vs Zig Guillotine | see [BENCHMARKS.md](BENCHMARKS.md) |
+| 214-workload fleet composite vs Zig Guillotine | **2.272× warm, 2.151× cold** (C++ port in the same run: 1.521×, 1.464×) |
+| 45-workload suite vs Zig Guillotine, geomean | 1.828× warm, 1.609× cold |
 
 ## Design
 
@@ -107,6 +108,12 @@ Warm samples keep schedules and the per-thread caches, like a long-lived EVM. Co
 - `--trace-profile <path|->` times the normal interpreter, then replays with profile schedules that carry a counting item before every handler, and writes one JSON object with dispatch, tier, fusion, opcode and trigram counters.
 
 Neither mode adds a branch to the timed path: tracing swaps the Tier 0 loop address held in the frame context, and profiling uses separately compiled schedules.
+
+## Limits
+
+- A `World` holds the state for one transaction on one thread. The state-test runner and the benchmark build a fresh world per transaction; there is no block or multi-transaction driver.
+- Memory offsets and lengths above 2^32 bytes fail as out of gas without computing the expansion cost. Such an access needs more than 10^13 gas.
+- The binary needs x86-64-v3 plus ADX on Linux. There is no fallback for older CPUs and no other operating system target.
 
 ## License
 

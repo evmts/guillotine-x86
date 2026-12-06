@@ -297,8 +297,13 @@ fn adopt(cx: *Ctx) void {
     const code = cx.code[0..cx.code_len];
     var s: ?*evm.Schedule = null;
     if (cx.owner) |o| s = o.schedule;
+    // A cached schedule is only valid for the fork and profiling mode it was
+    // compiled for.
+    if (s) |cached| {
+        if (cached.fork != cx.fork or cached.profile != analysis.profiling) s = null;
+    }
     if (s == null) {
-        s = analysis.compileCode(&cx.world.arena, code);
+        s = analysis.compileCode(&cx.world.arena, code, cx.fork);
         if (cx.owner) |o| o.schedule = s;
     }
     cx.sched = s;

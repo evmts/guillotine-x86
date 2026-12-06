@@ -93,7 +93,7 @@ fn prime(cache: *World, root: *const Value, limit: Gas, cold: bool) Result {
     for (cache.accounts) |head| {
         var it = head;
         while (it) |a| : (it = a.next) {
-            if (a.heat != 0 and a.schedule == null) a.schedule = analysis.compileCode(&cache.arena, a.code.slice());
+            if (a.heat != 0 and a.schedule == null) a.schedule = analysis.compileCode(&cache.arena, a.code.slice(), cache.fork);
         }
     }
     if (!cold) {

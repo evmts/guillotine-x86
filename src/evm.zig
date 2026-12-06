@@ -246,11 +246,16 @@ pub const Slot = extern struct {
     warm: bool, // 0x80
 };
 
+/// A Tier 1 schedule for one piece of code. It is compiled for one hardfork
+/// (opcode validity and gas differ between forks) and is only reused when the
+/// fork and the profiling mode match. Schedule items patch themselves as
+/// static jumps resolve, so a schedule belongs to one thread.
 pub const Schedule = extern struct {
     items: [*]u64,
     cap: usize,
     map: [*]u32,
     count: u32,
+    fork: u32,
     profile: bool,
 };
 
@@ -302,6 +307,16 @@ pub const Memo = extern struct { tag: u64, entry: ?*Slot };
 /// list and are reused by later frames, worlds and transactions.
 pub const Scratch = extern struct { next: ?*Scratch, memory: ?[*]u8, capacity: usize };
 
+/// The state one transaction executes against.
+///
+/// Invariants the rest of the code relies on:
+/// - One transaction per world. Warmth, transient storage, storage originals
+///   and the refund counter are transaction state and are never reset, so the
+///   state-test runner and the benchmark build a fresh world per transaction.
+/// - One thread per world. The journal, the log buffer, EVM memory buffers,
+///   the slot memo and compiled schedules live in thread-local storage or are
+///   patched in place without synchronization. A world must be created, used
+///   and cleared on the same thread.
 pub const World = extern struct {
     origin: W, // 0x000
     price: W, // 0x020

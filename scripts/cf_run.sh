@@ -9,6 +9,9 @@ NEED_EEST="${NEED_EEST:-0}"
 NEED_BENCH="${NEED_BENCH:-0}"
 NEED_HILLCLIMB="${NEED_HILLCLIMB:-0}"
 PEER_BINS="${PEER_BINS:-}"
+# PUBLISH_BIN=1 uploads zig-out/bin/guillotine-x86-bench as cache/guillotine-x86-bin.tzst
+# after the command succeeds, where the fleet tools (evm-hillclimb) look for it.
+PUBLISH_BIN="${PUBLISH_BIN:-0}"
 USE_BUILD_CACHE="${USE_BUILD_CACHE:-0}"
 CMD="${*:-zig version && zig build -Dcpu=x86_64_v3 && ./zig-out/bin/guillotine-x86-tests}"
 
@@ -19,6 +22,7 @@ GUIL_URL=$("$CFBOX" sign --hours 24 cache/evm2-turbo-guillotine-bins.tzst)
 W45_URL=$("$CFBOX" sign --hours 24 cache/evm2-turbo-workloads-45.tzst)
 BUILD_URL=$("$CFBOX" sign --hours 24 cache/guillotine-x86-build.tzst)
 HC_URL=$("$CFBOX" sign --hours 24 cache/evm-hillclimb-suite.tzst)
+BIN_URL=$("$CFBOX" sign --hours 24 cache/guillotine-x86-bin.tzst)
 # Peer engine binaries to time in the same container, e.g. PEER_BINS=guillotine-cpp,guillotine-c
 PEER_URLS=""
 if [[ -n "$PEER_BINS" ]]; then
@@ -36,6 +40,8 @@ fi
   --env "W45_URL=$W45_URL" \
   --env "BUILD_URL=$BUILD_URL" \
   --env "HC_URL=$HC_URL" \
+  --env "BIN_URL=$BIN_URL" \
+  --env "PUBLISH_BIN=$PUBLISH_BIN" \
   --env "PEER_URLS=$PEER_URLS" \
   --env "NEED_HILLCLIMB=$NEED_HILLCLIMB" \
   --env "NEED_EEST=$NEED_EEST" \
@@ -88,4 +94,9 @@ export EVM_DEPS=/opt/evm-deps
 export EEST_DIR=/tmp/eest/fixtures/state_tests
 cd /work
 eval "$CMD"
+if [[ "$PUBLISH_BIN" == "1" ]]; then
+  tar -cf - -C /work/zig-out/bin guillotine-x86-bench | zstd -3 -T4 -q -o /tmp/x86-bin.tzst
+  node /work/scripts/r2_put.mjs /tmp/x86-bin.tzst "$BIN_URL"
+  echo "published cache/guillotine-x86-bin.tzst ($(stat -c %s /tmp/x86-bin.tzst) bytes)"
+fi
 '
