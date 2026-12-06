@@ -1149,7 +1149,10 @@ HANDLER op_keccak
 gx_cache_reset:
     mov rax, qword ptr fs:[0]
     add qword ptr [rax + keccak_epoch@TPOFF], 256
-    mov qword ptr [rax + mulmod_cache@TPOFF + 24], 0
+    lea rdi, [rax + mulmod_cache@TPOFF]
+    mov ecx, 8 * 128 / 8
+    xor eax, eax
+    rep stosq
     ret
     .size gx_cache_reset, . - gx_cache_reset
     .section .tbss, "awT", @nobits

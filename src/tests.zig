@@ -142,20 +142,29 @@ fn expRef(a0: U, e0: U) U {
 
 /// A tiny assembler for test programs.
 const Prog = struct {
-    buf: [8192]u8 = undefined,
+    buf: [24576]u8 = undefined,
     n: usize = 0,
     slots: usize = 0,
+    fn room(p: *Prog, bytes: usize) void {
+        if (p.n + bytes > p.buf.len) {
+            _ = c.fprintf(c.stderr, "test program too long\n");
+            c.exit(1);
+        }
+    }
     fn op(p: *Prog, b: u8) void {
+        p.room(1);
         p.buf[p.n] = b;
         p.n += 1;
     }
     fn push(p: *Prog, v: U) void {
         p.op(0x7f);
+        p.room(32);
         evm.store(p.buf[p.n..][0..32], v);
         p.n += 32;
     }
     fn push4(p: *Prog, v: u32) void {
         p.op(0x63);
+        p.room(4);
         std.mem.writeInt(u32, p.buf[p.n..][0..4], v, .big);
         p.n += 4;
     }
@@ -419,6 +428,19 @@ fn arithmetic() void {
             p.keep();
             want[n] = gmpMod(pair[0], pair[1], wide, true);
             n += 1;
+        }
+        // Two wide moduli in turn: one fixed, one that changes.
+        for (0..4) |turn| {
+            const other = wide ^ (@as(U, turn + 1) << 100) | (@as(U, 2) << 192);
+            for ([_]U{ wide, other }) |modulus| {
+                p.push(modulus);
+                p.push(b +% turn);
+                p.push(a);
+                p.op(0x09);
+                p.keep();
+                want[n] = gmpMod(a, b +% turn, modulus, true);
+                n += 1;
+            }
         }
         check(&p, want[0..n], "mulmod barrett");
     }

@@ -567,6 +567,25 @@ udivrem:
     mov rax, r11
     sbb rax, [rsi+24]
     jb .Lud_less
+    // y <= x < 2y: the quotient is one. This is the common shape of a
+    // near-equal division and needs no digit loop.
+    mov rax, r8
+    sub rax, [rsi]
+    mov rcx, r9
+    sbb rcx, [rsi+8]
+    mov rdx, r10
+    sbb rdx, [rsi+16]
+    mov rdi, r11
+    sbb rdi, [rsi+24]
+    mov [r14+S_R], rax
+    mov [r14+S_R+8], rcx
+    mov [r14+S_R+16], rdx
+    mov [r14+S_R+24], rdi
+    sub rax, [rsi]
+    sbb rcx, [rsi+8]
+    sbb rdx, [rsi+16]
+    sbb rdi, [rsi+24]
+    jb .Lud_one
     mov [r14+S_U], r8
     mov [r14+S_U+8], r9
     mov [r14+S_U+16], r10
@@ -602,6 +621,10 @@ udivrem:
 2:
     call knuth
     LOADTOP r14, S_Q
+    ret
+.Lud_one:
+    mov r8d, 1
+    ZERO_HI
     ret
 .Lud_less:
     mov [r14+S_R], r8
@@ -867,8 +890,27 @@ HANDLER op_addmod
 //   q3 = ((x >> 192) * mu) >> 320,  r = (x - q3*m) mod 2^320,  r < 3m.
 // All three products accumulate in registers, so no row waits on a store
 // from the row before it.
-#define MC_M   0
-#define MC_MU  32
+// Reciprocal cache: eight 128-byte slots per thread, chosen by a hash of the
+// modulus. A slot holds one established modulus with its reciprocal and one
+// candidate modulus. A modulus earns its reciprocal (one long division) the
+// second time in a row it shows up in its slot, so a modulus that changes on
+// every call costs nothing extra and cannot evict an established one.
+#define MC_M     0
+#define MC_MU    32
+#define MC_CAND  72
+.macro MC_SAME off, miss
+    mov rax, [rbx-64]
+    cmp rax, [rsi+\off]
+    jne \miss
+    mov rax, [rbx-56]
+    cmp rax, [rsi+\off+8]
+    jne \miss
+    mov rax, [rbx-48]
+    cmp rax, [rsi+\off+16]
+    jne \miss
+    cmp rcx, [rsi+\off+24]
+    jne \miss
+.endm
 HANDLER op_mulmod
     mov rax, [rbx-64]
     or rax, [rbx-56]
@@ -878,19 +920,15 @@ HANDLER op_mulmod
     jz .Lmod_zero
     cmp rcx, 2
     jb .Lmulmod_knuth
-    mov rsi, qword ptr fs:[0]
-    lea rsi, [rsi + mulmod_cache@TPOFF]
-    cmp rcx, [rsi+MC_M+24]
-    jne .Lmulmod_miss
     mov rax, [rbx-64]
-    cmp rax, [rsi+MC_M]
-    jne .Lmulmod_miss
-    mov rax, [rbx-56]
-    cmp rax, [rsi+MC_M+8]
-    jne .Lmulmod_miss
-    mov rax, [rbx-48]
-    cmp rax, [rsi+MC_M+16]
-    jne .Lmulmod_miss
+    xor rax, rcx
+    mov rdx, 0x9e3779b97f4a7c15
+    imul rax, rdx
+    shr rax, 61
+    shl eax, 7
+    mov rsi, qword ptr fs:[0]
+    lea rsi, [rsi + rax + mulmod_cache@TPOFF]
+    MC_SAME MC_M, .Lmulmod_miss
 .Lmulmod_barrett:
     push rbp
     push r12
@@ -1018,11 +1056,15 @@ HANDLER op_mulmod
     sub rbx, 64
     NEXT
 .Lmulmod_miss:
-    // mu = floor(2^512 / m) by one long division, then remember it.
+    // First sighting: remember the modulus as the slot's candidate and
+    // divide the long way this once.
+    MC_SAME MC_CAND, 8f
+    // Second sighting in a row: mu = floor(2^512 / m) by one long division.
     mov [r14+S_B], r8
     mov [r14+S_B+8], r9
     mov [r14+S_B+16], r10
     mov [r14+S_B+24], r11
+    mov [r14+S_E], rsi
     xor eax, eax
     mov [r14+S_U], rax
     mov [r14+S_U+8], rax
@@ -1037,8 +1079,7 @@ HANDLER op_mulmod
     mov edx, 9
     mov ecx, 4
     call knuth
-    mov rsi, qword ptr fs:[0]
-    lea rsi, [rsi + mulmod_cache@TPOFF]
+    mov rsi, [r14+S_E]
   .irp i, 0, 1, 2, 3
     mov rax, [rbx - 64 + 8*\i]
     mov [rsi + MC_M + 8*\i], rax
@@ -1049,6 +1090,11 @@ HANDLER op_mulmod
   .endr
     LOADTOP r14, S_B
     jmp .Lmulmod_barrett
+8:
+  .irp i, 0, 1, 2, 3
+    mov rax, [rbx - 64 + 8*\i]
+    mov [rsi + MC_CAND + 8*\i], rax
+  .endr
 .Lmulmod_knuth:
     lea rsi, [rbx-32]
     call mul512
@@ -1067,7 +1113,7 @@ HANDLER op_mulmod
     .section .tbss, "awT", @nobits
     .p2align 6
 mulmod_cache:
-    .zero 128
+    .zero 8 * 128
     .text
 
 // ---- EXP ----
