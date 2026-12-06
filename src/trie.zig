@@ -131,7 +131,7 @@ pub fn stateRoot(w: *evm.World) U {
             var m: usize = 0;
             var b: [32]u8 = undefined;
             for (0..x.cap) |j| {
-                const t = x.table.?[j] orelse continue;
+                const t = evm.slotAt(x, j) orelse continue;
                 if (t.v.get() == 0) continue;
                 evm.store(&b, t.k.get());
                 evm.store(&s[m].key, evm.keccak(&b));

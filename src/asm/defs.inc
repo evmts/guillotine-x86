@@ -49,6 +49,8 @@
 #define C_CALLER    0x120
 #define C_VALUE     0x140
 #define C_SCR       0x160
+#define C_MEMO      0x280
+#define C_MTAG      0x288
 // Scratch regions inside the context.
 #define S_U         (C_SCR+0x00)
 #define S_V         (C_SCR+0x50)

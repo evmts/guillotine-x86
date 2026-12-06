@@ -79,7 +79,8 @@ pub fn prepare(w: *World, to: U, input: []const u8, access: ?*const Value, creat
         if (evm.at(w, .Shanghai)) evm.account(w, w.coinbase.get()).warm = true;
     }
     const istanbul = evm.at(w, .Istanbul);
-    for (input) |b| cost += if (b != 0) (if (istanbul) @as(Gas, 16) else 68) else 4;
+    const zeros = evm.zeroBytes(input);
+    cost += @intCast(4 * zeros + (input.len - zeros) * @as(usize, if (istanbul) 16 else 68));
     if (create and evm.at(w, .Shanghai)) cost += @intCast(2 * ((input.len + 31) / 32));
     for (json.items(access)) |*v| {
         const a = evm.account(w, field(v, "address"));
@@ -279,8 +280,7 @@ pub fn transaction(w: *World, tx: ?*const Value, post: ?*const Value) ?[*:0]cons
     var floor: Gas = 0;
     if (limit < wide(intrinsic)) return reject("INTRINSIC_GAS_TOO_LOW");
     if (evm.at(w, .Prague)) {
-        floor = 21000;
-        for (input) |b| floor += if (b != 0) 40 else 10;
+        floor = evm.floorGas(input);
         if (limit < wide(floor)) return reject("INTRINSIC_GAS_BELOW_FLOOR_GAS_COST");
     }
     const balance = sender.balance.get();

@@ -67,8 +67,7 @@ fn settle(w: *World, f: Frame, limit: Gas, r0: Result) Result {
     var used = limit - r.gas;
     used -= @min(w.refund, @divTrunc(used, 5));
     if (evm.at(w, .Prague)) {
-        var floor: Gas = 21000;
-        for (f.input) |b| floor += if (b != 0) 40 else 10;
+        const floor = evm.floorGas(f.input);
         if (floor > used) used = floor;
     }
     r.gas = limit - used;
@@ -77,6 +76,12 @@ fn settle(w: *World, f: Frame, limit: Gas, r0: Result) Result {
 fn call(w: *World, f: Frame, limit: Gas) Result {
     if (f.gas < 0) return .{};
     return settle(w, f, limit, host.invoke(w, f, f.self.addr.get(), 241));
+}
+
+/// The timed region of one sample. Kept out of line so profilers can
+/// attribute exactly the measured work to it.
+noinline fn timedCall(w: *World, f: Frame, limit: Gas) Result {
+    return call(w, f, limit);
 }
 
 fn prime(cache: *World, root: *const Value, limit: Gas, cold: bool) Result {
@@ -237,7 +242,7 @@ fn run(args: *Args) c_int {
         const frame = setup(&world, root, if (cold) null else &cache);
         if (cold) gx_cache_reset();
         const started = c.now();
-        const r = call(&world, frame, limit);
+        const r = timedCall(&world, frame, limit);
         const dt = c.now() - started;
         if (!same(r, ref)) {
             _ = c.fprintf(c.stderr, "inconsistent execution\n");

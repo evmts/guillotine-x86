@@ -1266,9 +1266,11 @@ HANDLER op_calldataload
     ZERO_HI
     NEXT
 
-// ---- Storage: inline probe of the 64-line slot memo ----
-// Leaves the slot in rdi on a hit, or jumps to `miss`. The mix must match
-// slot() in src/evm.zig. Clobbers rax rcx rsi rdi.
+// ---- Storage: inline probe of the thread's slot memo ----
+// Leaves the slot in rdi on a hit, or jumps to `miss`. The line is
+// (mix(key) ^ tag) * K >> 54, and a line matches when its tag equals the
+// frame's tag (memo epoch of the world << 48 | Account*). The mix must match
+// memoLine() in src/evm.zig. Clobbers rax rcx rsi rdi.
 .macro MEMO_PROBE miss
     rorx rax, r9, 47
     xor rax, r8
@@ -1276,17 +1278,16 @@ HANDLER op_calldataload
     xor rax, rcx
     rorx rcx, r11, 17
     xor rax, rcx
-    mov rsi, [r14+C_SELF]
-    xor rax, [rsi]
+    mov rsi, [r14+C_MTAG]
+    xor rax, rsi
     mov rcx, 0x9e3779b97f4a7c15
     imul rax, rcx
-    shr rax, 58
+    shr rax, 54
     shl eax, 4
-    mov rdi, [r14+C_WORLD]
-    lea rdi, [rdi+rax+W_MEMO]
-    cmp [rdi], rsi
+    add rax, [r14+C_MEMO]
+    cmp [rax], rsi
     jne \miss
-    mov rdi, [rdi+8]
+    mov rdi, [rax+8]
     cmp [rdi], r8
     jne \miss
     cmp [rdi+8], r9
