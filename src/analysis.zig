@@ -74,6 +74,7 @@ const fused: [256]u16 = blk: {
 
 pub extern const gx_handlers: [H.COUNT]u64;
 pub extern const gx_handler_count: u64;
+pub extern const gx_t0_special: [7]u64;
 pub extern fn gx_jumpdest(code: [*]const u8, len: usize, t: usize) callconv(.c) u32;
 
 /// Whether a handler's item carries one operand word after its address.
@@ -188,20 +189,24 @@ pub fn init() void {
             const out: i32 = io.?.out;
             const limit: i32 = 1024 - @max(out - in, 0);
             shapes[h][i] = .{ .need = @intCast(in), .cost = cost(op), .delta = @intCast(out - in) };
-            const kind: u16 = switch (op) {
-                0x60...0x7f => 1,
-                0x56 => 2,
-                0x57 => 3,
-                0x5b => 4,
-                0x58 => 5,
-                else => 0,
+            // Opcodes that need the program counter have Tier 0 handlers
+            // of their own.
+            const handler: u64 = switch (op) {
+                0x60 => gx_t0_special[0],
+                0x61 => gx_t0_special[1],
+                0x62...0x7f => gx_t0_special[2],
+                0x56 => gx_t0_special[3],
+                0x57 => gx_t0_special[4],
+                0x5b => gx_t0_special[5],
+                0x58 => gx_t0_special[6],
+                else => gx_handlers[i],
             };
             t0tab[h][i] = .{
                 .need = @intCast(in * 32),
                 .span = @intCast((limit - in) * 32),
                 .cost = cost(op),
-                .kind = kind,
-                .handler = gx_handlers[i],
+                .kind = 0,
+                .handler = handler,
             };
         }
     }

@@ -137,13 +137,25 @@ HANDLER h_begin
 // The program counter lives in rbp while Tier 0 runs. Every opcode handler
 // preserves rbp, so the loop carries it in a register instead of reloading
 // it from the context. Code that enters Tier 0 sets rbp first.
-    .globl gx_t0_loop
-HANDLER gx_t0_loop
+//
+// Dispatch is replicated: there is one copy of the decode-and-check sequence
+// per opcode, and a handler returns to the copy that belongs to the opcode it
+// just ran (r12 points at that opcode's slot in t0_ret, and the handler's
+// usual `add r12, 8; jmp [r12]` lands there). Each copy has its own indirect
+// jump, so the branch predictor sees "the opcode after X" instead of one
+// shared jump for every opcode in the program.
+.macro T0_BODY traced
     cmp rbp, [r14+C_CODELEN]
     jae h_stop
     mov rsi, [r14+C_CODE]
     movzx ecx, byte ptr [rsi+rbp]
     shl ecx, 4
+  .if \traced
+    lea r12, [r14+C_TMP]
+  .else
+    lea r12, [rip + t0_ret]
+    add r12, rcx
+  .endif
     add rcx, [r14+C_TAB]
     mov rdx, rbx
     sub rdx, [r14+C_BIAS]
@@ -155,34 +167,70 @@ HANDLER gx_t0_loop
     movzx edi, word ptr [rcx+4]
     sub r13, rdi
     jb h_fail
-    movzx edi, word ptr [rcx+6]
-    test edi, edi
-    jnz 1f
     inc rbp
-    lea r12, [r14+C_TMP]
     jmp qword ptr [rcx+8]
-1:
-    cmp edi, 1
-    je .Lt0_push
-    cmp edi, 2
-    je .Lt0_jump
-    cmp edi, 3
-    je .Lt0_jumpi
-    cmp edi, 4
-    je .Lt0_jumpdest
-    // PC
+.endm
+// Entry from outside the loop (frame start, a jump out of Tier 1).
+    .globl gx_t0_loop
+HANDLER gx_t0_loop
+    T0_BODY 0
+// One copy per opcode, each padded to 128 bytes (a copy is about 85).
+    .p2align 7
+t0_stubs:
+  .rept 256
+    T0_BODY 0
+    .p2align 7
+  .endr
+    .section .rodata
+    .p2align 6
+// Return slots: [unused, address of the opcode's dispatch copy].
+t0_ret:
+    .set t0_i, 0
+  .rept 256
+    .quad 0, t0_stubs + 128 * t0_i
+    .set t0_i, t0_i + 1
+  .endr
+    .text
+
+// Tier 0 handlers for the opcodes that need the program counter. They are
+// entered from a dispatch copy with rsi = code and rbp = pc + 1, and they
+// continue through the return slot in r12 like any other handler.
+HANDLER t0_pc
     SPILL
-    mov r8, rbp
+    lea r8, [rbp-1]
+    ZERO_HI
+    jmp qword ptr [r12+8]
+HANDLER t0_push1
+    SPILL
+    xor r8d, r8d
+    cmp rbp, [r14+C_CODELEN]
+    jae 1f
+    movzx r8d, byte ptr [rsi+rbp]
+1:
     ZERO_HI
     inc rbp
-    jmp qword ptr [r14+C_T0]
-
-.Lt0_push:
-    movzx ecx, byte ptr [rsi+rbp]
+    jmp qword ptr [r12+8]
+HANDLER t0_push2
+    SPILL
+    lea rdx, [rbp+2]
+    cmp rdx, [r14+C_CODELEN]
+    ja 1f
+    movbe r8w, [rsi+rbp]
+    movzx r8d, r8w
+    ZERO_HI
+    mov rbp, rdx
+    jmp qword ptr [r12+8]
+1:
+    mov ecx, 2
+    mov rdx, rbp
+    add rbp, 2
+    jmp .Lt0_push_slow
+HANDLER t0_push
+    movzx ecx, byte ptr [rsi+rbp-1]
     sub ecx, 0x5f
     SPILL
-    lea rdx, [rbp+1]
-    lea rbp, [rdx+rcx]
+    mov rdx, rbp
+    add rbp, rcx
     cmp ecx, 8
     ja 1f
     lea rdi, [rdx+8]
@@ -193,7 +241,7 @@ HANDLER gx_t0_loop
     lea ecx, [rcx*8+64]
     shrx r8, r8, rcx
     ZERO_HI
-    jmp qword ptr [r14+C_T0]
+    jmp qword ptr [r12+8]
 1:
     // 9 to 32 bytes: load the 32 bytes that end where the immediate ends,
     // then clear the bytes above it. bzhi keeps a limb whole for an index
@@ -216,10 +264,11 @@ HANDLER gx_t0_loop
     sub ecx, 64
     cmovs ecx, eax
     bzhi r11, r11, rcx
-    jmp qword ptr [r14+C_T0]
+    jmp qword ptr [r12+8]
 .Lt0_push_slow:
     // The immediate starts in the first bytes of the code or runs past its
-    // end: copy what exists into a zeroed word.
+    // end: copy what exists into a zeroed word. rdx = first immediate byte,
+    // rcx = its length.
     xor eax, eax
     mov [r14+S_U], rax
     mov [r14+S_U+8], rax
@@ -240,13 +289,13 @@ HANDLER gx_t0_loop
     movbe r10, [r14+S_U+8]
     movbe r9, [r14+S_U+16]
     movbe r8, [r14+S_U+24]
-    jmp qword ptr [r14+C_T0]
+    jmp qword ptr [r12+8]
 
-.Lt0_jumpdest:
+HANDLER t0_jumpdest
     mov rdx, [r14+C_MAP]
     test rdx, rdx
     jz 2f
-    mov ecx, [rdx+rbp*4]
+    mov ecx, [rdx+rbp*4-4]
     cmp ecx, SEEN
     jae 1f
     // Fell through into a compiled block. Its header charges the JUMPDEST.
@@ -255,15 +304,13 @@ HANDLER gx_t0_loop
     lea r12, [r12+rcx*8]
     jmp qword ptr [r12]
 1:
-    inc rbp
-    jmp qword ptr [r14+C_T0]
+    jmp qword ptr [r12+8]
 2:
     // No schedule yet: skip a whole run of JUMPDESTs with one AVX2 compare
     // per 32 bytes, charging one gas each. The traced loop steps singly.
     lea rdx, [rip + gx_t0_loop]
     cmp [r14+C_T0], rdx
     jne 1b
-    inc rbp
     mov rdi, [r14+C_CODELEN]
 3:
     lea rdx, [rbp+32]
@@ -280,7 +327,7 @@ HANDLER gx_t0_loop
     add rbp, rdx
     cmp edx, 32
     je 3b
-    jmp qword ptr [r14+C_T0]
+    jmp qword ptr [r12+8]
 5:
     cmp rbp, rdi
     jae 6f
@@ -291,17 +338,16 @@ HANDLER gx_t0_loop
     inc rbp
     jmp 5b
 6:
-    jmp qword ptr [r14+C_T0]
+    jmp qword ptr [r12+8]
 
-.Lt0_jumpi:
+HANDLER t0_jumpi
     mov rax, [rbx-32]
     or rax, [rbx-24]
     or rax, [rbx-16]
     or rax, [rbx-8]
     jnz 1f
     DROP 2
-    inc rbp
-    jmp qword ptr [r14+C_T0]
+    jmp qword ptr [r12+8]
 1:
     mov rax, r9
     or rax, r10
@@ -310,7 +356,7 @@ HANDLER gx_t0_loop
     mov rax, r8
     DROP 2
     jmp .Lt0_take
-.Lt0_jump:
+HANDLER t0_jump
     mov rax, r9
     or rax, r10
     or rax, r11
@@ -364,7 +410,7 @@ HANDLER gx_t0_loop
     jne .Lt0_land
 2:
     mov rbp, rax
-    jmp qword ptr [r14+C_T0]
+    jmp qword ptr [r12+8]
 .Lt0_land:
     xor edx, edx
     LAND
@@ -379,7 +425,7 @@ HANDLER gx_t0_traced
     mov rsi, rbx
     call gx_trace_step
     LOADTOP rbx
-    jmp gx_t0_loop
+    T0_BODY 1
 
 // Counts one scheduled dispatch. Only profile schedules contain this item.
 HANDLER h_prof
@@ -1435,6 +1481,10 @@ gx_handlers:
   .endr
     .quad h_prof
 gx_handlers_end:
+// Tier 0 handlers for PUSH1, PUSH2, PUSH3..32, JUMP, JUMPI, JUMPDEST, PC.
+    .globl gx_t0_special
+gx_t0_special:
+    .quad t0_push1, t0_push2, t0_push, t0_jump, t0_jumpi, t0_jumpdest, t0_pc
     .globl gx_handler_count
     .p2align 3
 gx_handler_count:
