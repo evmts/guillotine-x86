@@ -6,4 +6,5 @@
 #include "vm.inc"
 #include "arith.inc"
 #include "keccak.inc"
+#include "pre.inc"
     .section .note.GNU-stack,"",@progbits

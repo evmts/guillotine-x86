@@ -768,8 +768,9 @@ HANDLER h_dup_dup_eq_jumpi\sfx
 1:
     \take h_dup_dup_eq_jumpi
 HANDLER h_dup_iszero_jumpi\sfx
-    HOME
     movzx eax, word ptr [r12+12]
+    test eax, eax
+    jz 2f
     shl eax, 5
     mov rsi, rbx
     sub rsi, rax
@@ -777,6 +778,14 @@ HANDLER h_dup_iszero_jumpi\sfx
     or rax, [rsi+8]
     or rax, [rsi+16]
     or rax, [rsi+24]
+    jz 1f
+    NEXT2
+2:
+    // DUP1: test the top word in its registers.
+    mov rax, r8
+    or rax, r9
+    or rax, r10
+    or rax, r11
     jz 1f
     NEXT2
 1:
