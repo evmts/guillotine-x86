@@ -97,6 +97,7 @@ const fusion: [H.COUNT]?[*:0]const u8 = blk: {
     t[H.WIDE_XOR] = "PUSH_WIDE_XOR";
     t[H.DUP_ISZERO_JUMPI] = "DUP_ISZERO_PUSH_JUMPI";
     t[H.MUL_ADD] = "MUL_ADD";
+    t[H.PUSH_PUSH] = "PUSH_PUSH";
     break :blk t;
 };
 

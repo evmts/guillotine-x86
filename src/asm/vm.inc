@@ -26,6 +26,7 @@ gx_run:
     mov r12, rsi
     jmp qword ptr [r12]
 1:
+    xor ebp, ebp
     jmp qword ptr [r14+C_T0]
     .size gx_run, . - gx_run
 
@@ -133,13 +134,15 @@ HANDLER h_begin
     NEXT2
 
 // ---- Tier 0: decode, check and run one instruction at a time ----
+// The program counter lives in rbp while Tier 0 runs. Every opcode handler
+// preserves rbp, so the loop carries it in a register instead of reloading
+// it from the context. Code that enters Tier 0 sets rbp first.
     .globl gx_t0_loop
 HANDLER gx_t0_loop
-    mov rax, [r14+C_PC]
-    cmp rax, [r14+C_CODELEN]
+    cmp rbp, [r14+C_CODELEN]
     jae h_stop
     mov rsi, [r14+C_CODE]
-    movzx ecx, byte ptr [rsi+rax]
+    movzx ecx, byte ptr [rsi+rbp]
     shl ecx, 4
     add rcx, [r14+C_TAB]
     mov rdx, rbx
@@ -155,8 +158,7 @@ HANDLER gx_t0_loop
     movzx edi, word ptr [rcx+6]
     test edi, edi
     jnz 1f
-    inc rax
-    mov [r14+C_PC], rax
+    inc rbp
     lea r12, [r14+C_TMP]
     jmp qword ptr [rcx+8]
 1:
@@ -170,19 +172,17 @@ HANDLER gx_t0_loop
     je .Lt0_jumpdest
     // PC
     SPILL
-    mov r8, rax
+    mov r8, rbp
     ZERO_HI
-    inc rax
-    mov [r14+C_PC], rax
+    inc rbp
     jmp qword ptr [r14+C_T0]
 
 .Lt0_push:
-    movzx ecx, byte ptr [rsi+rax]
+    movzx ecx, byte ptr [rsi+rbp]
     sub ecx, 0x5f
     SPILL
-    lea rdx, [rax+1]
-    lea rdi, [rdx+rcx]
-    mov [r14+C_PC], rdi
+    lea rdx, [rbp+1]
+    lea rbp, [rdx+rcx]
     cmp ecx, 8
     ja 1f
     lea rdi, [rdx+8]
@@ -195,19 +195,31 @@ HANDLER gx_t0_loop
     ZERO_HI
     jmp qword ptr [r14+C_T0]
 1:
-    lea rdi, [rdx+32]
-    cmp rdi, [r14+C_CODELEN]
+    // 9 to 32 bytes: load the 32 bytes that end where the immediate ends,
+    // then clear the bytes above it. bzhi keeps a limb whole for an index
+    // of 64 or more and clears it for an index of zero.
+    cmp rbp, 32
+    jb .Lt0_push_slow
+    cmp rbp, [r14+C_CODELEN]
     ja .Lt0_push_slow
-    movbe r11, [rsi+rdx]
-    movbe r10, [rsi+rdx+8]
-    movbe r9, [rsi+rdx+16]
-    movbe r8, [rsi+rdx+24]
-    neg ecx
-    lea ecx, [rcx*8+256]
-    call shr256
+    movbe r8, [rsi+rbp-8]
+    movbe r9, [rsi+rbp-16]
+    movbe r10, [rsi+rbp-24]
+    movbe r11, [rsi+rbp-32]
+    shl ecx, 3
+    xor eax, eax
+    sub ecx, 64
+    bzhi r9, r9, rcx
+    sub ecx, 64
+    cmovs ecx, eax
+    bzhi r10, r10, rcx
+    sub ecx, 64
+    cmovs ecx, eax
+    bzhi r11, r11, rcx
     jmp qword ptr [r14+C_T0]
 .Lt0_push_slow:
-    // The immediate runs past the end of the code: zero-fill.
+    // The immediate starts in the first bytes of the code or runs past its
+    // end: copy what exists into a zeroed word.
     xor eax, eax
     mov [r14+S_U], rax
     mov [r14+S_U+8], rax
@@ -234,7 +246,7 @@ HANDLER gx_t0_loop
     mov rdx, [r14+C_MAP]
     test rdx, rdx
     jz 2f
-    mov ecx, [rdx+rax*4]
+    mov ecx, [rdx+rbp*4]
     cmp ecx, SEEN
     jae 1f
     // Fell through into a compiled block. Its header charges the JUMPDEST.
@@ -243,8 +255,7 @@ HANDLER gx_t0_loop
     lea r12, [r12+rcx*8]
     jmp qword ptr [r12]
 1:
-    inc rax
-    mov [r14+C_PC], rax
+    inc rbp
     jmp qword ptr [r14+C_T0]
 2:
     // No schedule yet: skip a whole run of JUMPDESTs with one AVX2 compare
@@ -252,13 +263,13 @@ HANDLER gx_t0_loop
     lea rdx, [rip + gx_t0_loop]
     cmp [r14+C_T0], rdx
     jne 1b
-    lea rcx, [rax+1]
+    inc rbp
     mov rdi, [r14+C_CODELEN]
 3:
-    lea rdx, [rcx+32]
+    lea rdx, [rbp+32]
     cmp rdx, rdi
     ja 5f
-    vmovdqu ymm0, [rsi+rcx]
+    vmovdqu ymm0, [rsi+rbp]
     vpcmpeqb ymm0, ymm0, [rip + jd_5b]
     vpmovmskb edx, ymm0
     vzeroupper
@@ -266,21 +277,20 @@ HANDLER gx_t0_loop
     tzcnt edx, edx
     sub r13, rdx
     jb h_fail
-    add rcx, rdx
+    add rbp, rdx
     cmp edx, 32
     je 3b
-    jmp 6f
+    jmp qword ptr [r14+C_T0]
 5:
-    cmp rcx, rdi
+    cmp rbp, rdi
     jae 6f
-    cmp byte ptr [rsi+rcx], 0x5b
+    cmp byte ptr [rsi+rbp], 0x5b
     jne 6f
     sub r13, 1
     jb h_fail
-    inc rcx
+    inc rbp
     jmp 5b
 6:
-    mov [r14+C_PC], rcx
     jmp qword ptr [r14+C_T0]
 
 .Lt0_jumpi:
@@ -290,7 +300,7 @@ HANDLER gx_t0_loop
     or rax, [rbx-8]
     jnz 1f
     DROP 2
-    inc qword ptr [r14+C_PC]
+    inc rbp
     jmp qword ptr [r14+C_T0]
 1:
     mov rax, r9
@@ -322,13 +332,13 @@ HANDLER gx_t0_loop
     lea edx, [rax+1]
     cmp [r14+C_PROVEN+rcx*4], edx
     je 1f
+    mov [r14+C_PC], rax
     mov rdi, rsi
     mov rdx, rax
-    mov rbp, rax
     call gx_jumpdest
     test eax, eax
     jz h_fail
-    mov rax, rbp
+    mov rax, [r14+C_PC]
     mov ecx, eax
     and ecx, 15
     lea edx, [rax+1]
@@ -353,7 +363,7 @@ HANDLER gx_t0_loop
     cmp qword ptr [r14+C_MAP], 0
     jne .Lt0_land
 2:
-    mov [r14+C_PC], rax
+    mov rbp, rax
     jmp qword ptr [r14+C_T0]
 .Lt0_land:
     xor edx, edx
@@ -362,6 +372,7 @@ HANDLER gx_t0_loop
 // Tier 0 with a host hook before every instruction (--trace, profiles).
     .globl gx_t0_traced
 HANDLER gx_t0_traced
+    mov [r14+C_PC], rbp
     HOME
     mov [r14+C_GAS], r13
     mov rdi, r14
@@ -405,7 +416,7 @@ land_slow:
     lea r12, [r12+rax*8]
     jmp qword ptr [r12]
 1:
-    mov [r14+C_PC], rsi
+    mov rbp, rsi
     jmp qword ptr [r14+C_T0]
 
 // bool gx_jumpdest(const u8 *code /*rdi*/, size_t len /*rsi, unused*/, size_t t /*rdx*/)
@@ -510,6 +521,18 @@ HANDLER h_push256
     SPILL
     LOADTOP r12, 8
     NEXTN 40
+// Two small PUSHes in one dispatch. Operand: first value, second value.
+HANDLER h_push_push
+    HOME
+    mov eax, [r12+8]
+    mov [rbx+32], rax
+    mov qword ptr [rbx+40], 0
+    mov qword ptr [rbx+48], 0
+    mov qword ptr [rbx+56], 0
+    add rbx, 64
+    mov r8d, [r12+12]
+    ZERO_HI
+    NEXT2
 HANDLER op_push0
     SPILL
     xor r8d, r8d
@@ -897,30 +920,32 @@ HANDLER h_dup_add_mload
 
 // ---- KECCAK256 ----
 HANDLER op_keccak
-    mov rbp, [rbx-32]
     mov rax, [rbx-24]
     or rax, [rbx-16]
     or rax, [rbx-8]
     jnz h_fail
-    test rbp, rbp
+    mov rsi, [rbx-32]
+    test rsi, rsi
     jz 1f
-    mov rax, rbp
+    mov rax, rsi
     or rax, r8
     shr rax, 32
     or rax, r9
     or rax, r10
     or rax, r11
     jnz h_fail
-    lea rax, [r8+rbp]
+    // The offset fits 32 bits, so r9 is free to carry the length.
+    mov r9, rsi
+    lea rax, [r8+r9]
     MEM_ENSURE
-    lea rax, [rbp+31]
+    lea rax, [r9+31]
     shr rax, 5
     lea rax, [rax+rax*2]
     add rax, rax
     sub r13, rax
     jb h_fail
     lea rdi, [r15+r8]
-    mov rsi, rbp
+    mov rsi, r9
     lea rdx, [r14+S_U]
     call gx_keccak256
     movbe r11, [r14+S_U]
@@ -1249,7 +1274,7 @@ gx_handlers:
     .quad h_dup_dup_lt_jumpi_m, h_dup_dup_gt_jumpi_m, h_dup_dup_eq_jumpi_m
     .quad h_push_swap1_div, h_mul_add, h_swap1_pop, h_countdown_m
     .quad h_wide_add, h_wide_and, h_wide_or, h_wide_xor
-    .quad h_dup_shift_xor, h_dup_iszero_jumpi_m
+    .quad h_dup_shift_xor, h_dup_iszero_jumpi_m, h_push_push
   .irp name, ADD, MUL, SUB, DIV, SDIV, MOD, SMOD, LT, GT, SLT, SGT, EQ, AND, OR, XOR, BYTE, SHL, SHR, SAR
     .quad imm_\name, dup_\name, swap_\name, rimm_\name
   .endr

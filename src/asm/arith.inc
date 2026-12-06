@@ -291,7 +291,9 @@ HANDLER core_MUL
     mov r9, rdx
     NEXT
 1:
+    push rbp
     MUL4 [rsi], [rsi+8], [rsi+16], [rsi+24]
+    pop rbp
     NEXT
     .set rcore_MUL, core_MUL
 // k * top: one mulx chain.
@@ -350,10 +352,11 @@ mul512:
 // Knuth algorithm D on the context scratch. U holds m limbs (U[m] is written
 // here), V holds n limbs with 2 <= n <= m, V[n-1] != 0. edx = m, ecx = n.
 // Writes quotient digits Q[0..m-n] and the remainder, zero-extended to four
-// limbs, to R. Clobbers rax rcx rdx rsi rdi rbp r8-r11.
+// limbs, to R. Clobbers rax rcx rdx rsi rdi r8-r11.
     .p2align 4
 knuth:
     push rbx
+    push rbp
     push r12
     push r13
     push r15
@@ -473,6 +476,7 @@ knuth:
     pop r15
     pop r13
     pop r12
+    pop rbp
     pop rbx
     ret
 
@@ -513,7 +517,7 @@ div_limb:
 
 // x = r8..r11, y at [rsi]. Leaves the quotient in r8..r11 and the remainder
 // in R. Division by zero gives zero for both.
-// Clobbers rax rcx rdx rsi rdi rbp.
+// Clobbers rax rcx rdx rsi rdi.
     .p2align 4
 udivrem:
     mov rax, [rsi+8]
@@ -792,12 +796,238 @@ HANDLER op_addmod
     ZERO_HI
     sub rbx, 64
     NEXT
+// (a0..a3) += rdx * (b0..b3) with the two carry chains of mulx/adcx/adox.
+// The new top limb is left in `t`. a0 is then final. Clobbers rax rcx.
+.macro MACC4 a0, a1, a2, a3, t, b0, b1, b2, b3
+    xor eax, eax
+    mulx rcx, rax, \b0
+    adcx \a0, rax
+    adox \a1, rcx
+    mulx rcx, rax, \b1
+    adcx \a1, rax
+    adox \a2, rcx
+    mulx rcx, rax, \b2
+    adcx \a2, rax
+    adox \a3, rcx
+    mulx \t, rax, \b3
+    adcx \a3, rax
+    mov eax, 0
+    adox \t, rax
+    adcx \t, rax
+.endm
+// (a0..a4) += rdx * five limbs at [base+off], new top limb in `t`.
+.macro MACC5 a0, a1, a2, a3, a4, t, base, off
+    xor eax, eax
+    mulx rcx, rax, [\base + \off]
+    adcx \a0, rax
+    adox \a1, rcx
+    mulx rcx, rax, [\base + \off + 8]
+    adcx \a1, rax
+    adox \a2, rcx
+    mulx rcx, rax, [\base + \off + 16]
+    adcx \a2, rax
+    adox \a3, rcx
+    mulx rcx, rax, [\base + \off + 24]
+    adcx \a3, rax
+    adox \a4, rcx
+    mulx \t, rax, [\base + \off + 32]
+    adcx \a4, rax
+    mov eax, 0
+    adox \t, rax
+    adcx \t, rax
+.endm
+
+// MULMOD. For a modulus with a top limb of at least 2 (every cryptographic
+// field prime), reduce the 512-bit product by Barrett's method: two more
+// multiplications by a reciprocal mu = floor(2^512 / m) replace the digit by
+// digit division. mu is cached per thread, keyed by the modulus, so a loop
+// over one field pays the division once. Other moduli use Knuth D.
+//   q3 = ((x >> 192) * mu) >> 320,  r = (x - q3*m) mod 2^320,  r < 3m.
+// All three products accumulate in registers, so no row waits on a store
+// from the row before it.
+#define MC_M   0
+#define MC_MU  32
 HANDLER op_mulmod
     mov rax, [rbx-64]
     or rax, [rbx-56]
     or rax, [rbx-48]
-    or rax, [rbx-40]
+    mov rcx, [rbx-40]
+    or rax, rcx
     jz .Lmod_zero
+    cmp rcx, 2
+    jb .Lmulmod_knuth
+    mov rsi, qword ptr fs:[0]
+    lea rsi, [rsi + mulmod_cache@TPOFF]
+    cmp rcx, [rsi+MC_M+24]
+    jne .Lmulmod_miss
+    mov rax, [rbx-64]
+    cmp rax, [rsi+MC_M]
+    jne .Lmulmod_miss
+    mov rax, [rbx-56]
+    cmp rax, [rsi+MC_M+8]
+    jne .Lmulmod_miss
+    mov rax, [rbx-48]
+    cmp rax, [rsi+MC_M+16]
+    jne .Lmulmod_miss
+.Lmulmod_barrett:
+    push rbp
+    push r12
+    push r13
+    push r15
+    // x = a * b. Limbs 0..3 go to U as each becomes final; 4..7 end in
+    // r15 rdi rbp r12.
+    mov rdx, [rbx-32]
+    mulx rbp, rdi, r8
+    mulx r12, rax, r9
+    add rbp, rax
+    mulx r13, rax, r10
+    adc r12, rax
+    mulx r15, rax, r11
+    adc r13, rax
+    adc r15, 0
+    mov [r14+S_U], rdi
+    mov rdx, [rbx-24]
+    MACC4 rbp, r12, r13, r15, rdi, r8, r9, r10, r11
+    mov [r14+S_U+8], rbp
+    mov rdx, [rbx-16]
+    MACC4 r12, r13, r15, rdi, rbp, r8, r9, r10, r11
+    mov [r14+S_U+16], r12
+    mov rdx, [rbx-8]
+    MACC4 r13, r15, rdi, rbp, r12, r8, r9, r10, r11
+    mov [r14+S_U+24], r13
+    mov [r14+S_U+32], r15
+    mov [r14+S_U+40], rdi
+    mov [r14+S_U+48], rbp
+    // q2 = x[3..8) * mu. Only limbs 5..9 (q3) are kept; they end in
+    // rbp r8 r9 r10 r11.
+    mov rdx, r13
+    mulx r9, r8, [rsi+MC_MU]
+    mulx r10, rax, [rsi+MC_MU+8]
+    add r9, rax
+    mulx r11, rax, [rsi+MC_MU+16]
+    adc r10, rax
+    mulx rdi, rax, [rsi+MC_MU+24]
+    adc r11, rax
+    mulx rbp, rax, [rsi+MC_MU+32]
+    adc rdi, rax
+    adc rbp, 0
+    mov rdx, r15
+    MACC5 r9, r10, r11, rdi, rbp, r8, rsi, MC_MU
+    mov rdx, [r14+S_U+40]
+    MACC5 r10, r11, rdi, rbp, r8, r9, rsi, MC_MU
+    mov rdx, [r14+S_U+48]
+    MACC5 r11, rdi, rbp, r8, r9, r10, rsi, MC_MU
+    mov rdx, r12
+    MACC5 rdi, rbp, r8, r9, r10, r11, rsi, MC_MU
+    // r2 = q3 * m, low five limbs only, in rdi rsi r12 r13 r15.
+    mov rdx, rbp
+    mulx rsi, rdi, [rbx-64]
+    mulx r12, rax, [rbx-56]
+    add rsi, rax
+    mulx r13, rax, [rbx-48]
+    adc r12, rax
+    mulx r15, rax, [rbx-40]
+    adc r13, rax
+    adc r15, 0
+    mov rdx, r8
+    imul r8, [rbx-40]
+    xor eax, eax
+    mulx rcx, rax, [rbx-64]
+    adcx rsi, rax
+    adox r12, rcx
+    mulx rcx, rax, [rbx-56]
+    adcx r12, rax
+    adox r13, rcx
+    mulx rcx, rax, [rbx-48]
+    adcx r13, rax
+    adox r15, rcx
+    adcx r15, r8
+    mov rdx, r9
+    imul r9, [rbx-48]
+    xor eax, eax
+    mulx rcx, rax, [rbx-64]
+    adcx r12, rax
+    adox r13, rcx
+    mulx rcx, rax, [rbx-56]
+    adcx r13, rax
+    adox r15, rcx
+    adcx r15, r9
+    mov rdx, r10
+    imul r10, [rbx-56]
+    mulx rcx, rax, [rbx-64]
+    add r13, rax
+    adc r15, rcx
+    add r15, r10
+    imul r11, [rbx-64]
+    add r15, r11
+    // r = x - r2 over five limbs
+    mov r8, [r14+S_U]
+    sub r8, rdi
+    mov r9, [r14+S_U+8]
+    sbb r9, rsi
+    mov r10, [r14+S_U+16]
+    sbb r10, r12
+    mov r11, [r14+S_U+24]
+    sbb r11, r13
+    mov rcx, [r14+S_U+32]
+    sbb rcx, r15
+    pop r15
+    pop r13
+    pop r12
+    pop rbp
+1:
+    // (rcx:top) - m. A negative result means the value is already reduced.
+    mov rax, r8
+    sub rax, [rbx-64]
+    mov rdx, r9
+    sbb rdx, [rbx-56]
+    mov rsi, r10
+    sbb rsi, [rbx-48]
+    mov rdi, r11
+    sbb rdi, [rbx-40]
+    sbb rcx, 0
+    js 2f
+    mov r8, rax
+    mov r9, rdx
+    mov r10, rsi
+    mov r11, rdi
+    jmp 1b
+2:
+    sub rbx, 64
+    NEXT
+.Lmulmod_miss:
+    // mu = floor(2^512 / m) by one long division, then remember it.
+    mov [r14+S_B], r8
+    mov [r14+S_B+8], r9
+    mov [r14+S_B+16], r10
+    mov [r14+S_B+24], r11
+    xor eax, eax
+    mov [r14+S_U], rax
+    mov [r14+S_U+8], rax
+    mov [r14+S_U+16], rax
+    mov [r14+S_U+24], rax
+    mov [r14+S_U+32], rax
+    mov [r14+S_U+40], rax
+    mov [r14+S_U+48], rax
+    mov [r14+S_U+56], rax
+    mov qword ptr [r14+S_U+64], 1
+    COPY_MODULUS
+    mov edx, 9
+    mov ecx, 4
+    call knuth
+    mov rsi, qword ptr fs:[0]
+    lea rsi, [rsi + mulmod_cache@TPOFF]
+  .irp i, 0, 1, 2, 3
+    mov rax, [rbx - 64 + 8*\i]
+    mov [rsi + MC_M + 8*\i], rax
+  .endr
+  .irp i, 0, 1, 2, 3, 4
+    mov rax, [r14 + S_Q + 8*\i]
+    mov [rsi + MC_MU + 8*\i], rax
+  .endr
+    LOADTOP r14, S_B
+    jmp .Lmulmod_barrett
+.Lmulmod_knuth:
     lea rsi, [rbx-32]
     call mul512
     mov edx, 8
@@ -812,6 +1042,11 @@ HANDLER op_mulmod
     LOADTOP r14, S_R
     sub rbx, 64
     NEXT
+    .section .tbss, "awT", @nobits
+    .p2align 6
+mulmod_cache:
+    .zero 128
+    .text
 
 // ---- EXP ----
 // Bases 0, 1 and powers of two are answered directly. Otherwise square and
@@ -881,6 +1116,7 @@ HANDLER op_exp
     add eax, ecx
     cmp eax, 1
     je .Lexp_pow2
+    push rbp
     push r12
     push r13
     push r15
@@ -925,6 +1161,7 @@ HANDLER op_exp
     pop r15
     pop r13
     pop r12
+    pop rbp
     NEXT
 .Lexp_pow2:
     // base = 2^k, so the result is 2^(k*e) when that fits, else zero.
@@ -1202,6 +1439,32 @@ HANDLER op_clz
 9:
     ZERO_HI
     NEXT
+// PUSH k, BYTE: pick the limb with conditional moves.
+HANDLER imm_BYTE
+    mov eax, [r12+8]
+    cmp eax, 32
+    jae 1f
+    mov ecx, eax
+    shr eax, 3
+    and ecx, 7
+    shl ecx, 3
+    neg ecx
+    add ecx, 56
+    mov rdx, r11
+    cmp eax, 1
+    cmove rdx, r10
+    cmp eax, 2
+    cmove rdx, r9
+    cmp eax, 3
+    cmove rdx, r8
+    shrx r8, rdx, rcx
+    movzx r8d, r8b
+    ZERO_HI
+    NEXT2
+1:
+    xor r8d, r8d
+    ZERO_HI
+    NEXT2
 PLAIN BYTE
 HANDLER core_BYTE
     mov rax, r9
@@ -1229,7 +1492,9 @@ HANDLER core_BYTE
     NEXT
 
 // ---- Shifts ----
-// Shift r8..r11 by ecx bits, 0 <= ecx < 256. Clobber rcx only.
+// Shift r8..r11 by ecx bits, 0 <= ecx < 256. Whole limbs move first, then
+// shlx/shrx/or does the rest: double-precision shld/shrd are microcoded and
+// slow on AMD cores. Clobber rax rcx rdx.
     .p2align 4
 shl256:
     cmp ecx, 64
@@ -1243,11 +1508,40 @@ shl256:
     cmp ecx, 64
     jae 1b
 2:
-    shld r11, r10, cl
-    shld r10, r9, cl
-    shld r9, r8, cl
-    shl r8, cl
+    test ecx, ecx
+    jz 3f
+    mov eax, 64
+    sub eax, ecx
+    shlx r11, r11, rcx
+    shrx rdx, r10, rax
+    or r11, rdx
+    shlx r10, r10, rcx
+    shrx rdx, r9, rax
+    or r10, rdx
+    shlx r9, r9, rcx
+    shrx rdx, r8, rax
+    or r9, rdx
+    shlx r8, r8, rcx
+3:
     ret
+.macro SHR_BITS last
+    test ecx, ecx
+    jz 3f
+    mov eax, 64
+    sub eax, ecx
+    shrx r8, r8, rcx
+    shlx rdx, r9, rax
+    or r8, rdx
+    shrx r9, r9, rcx
+    shlx rdx, r10, rax
+    or r9, rdx
+    shrx r10, r10, rcx
+    shlx rdx, r11, rax
+    or r10, rdx
+    \last r11, r11, rcx
+3:
+    ret
+.endm
     .p2align 4
 shr256:
     cmp ecx, 64
@@ -1261,11 +1555,7 @@ shr256:
     cmp ecx, 64
     jae 1b
 2:
-    shrd r8, r9, cl
-    shrd r9, r10, cl
-    shrd r10, r11, cl
-    shr r11, cl
-    ret
+    SHR_BITS shrx
     .p2align 4
 sar256:
     cmp ecx, 64
@@ -1279,11 +1569,7 @@ sar256:
     cmp ecx, 64
     jae 1b
 2:
-    shrd r8, r9, cl
-    shrd r9, r10, cl
-    shrd r10, r11, cl
-    sar r11, cl
-    ret
+    SHR_BITS sarx
 
 // The shift amount is `a`; the value is `b`.
 .macro SHIFT name, routine
@@ -1378,10 +1664,10 @@ HANDLER op_signextend
     shl ecx, 3
     neg ecx
     add ecx, 248
-    mov ebp, ecx
+    mov esi, ecx
     LOADTOP rbx, -32
     call shl256
-    mov ecx, ebp
+    mov ecx, esi
     call sar256
     sub rbx, 32
     NEXT
@@ -1400,12 +1686,15 @@ GEN_SWAP ADD
 GEN_DUP MUL
 GEN_SWAP MUL
 GEN_SWAP SUB
-  .irp name, DIV, SDIV, MOD, SMOD, SLT, SGT, BYTE
+  .irp name, DIV, SDIV, MOD, SMOD, SLT, SGT
 GEN_IMM \name
 GEN_DUP \name
 GEN_SWAP \name
 GEN_RIMM \name
   .endr
+GEN_DUP BYTE
+GEN_SWAP BYTE
+GEN_RIMM BYTE
   .irp name, LT, GT
 GEN_DUP \name
 GEN_SWAP \name

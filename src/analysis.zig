@@ -53,9 +53,10 @@ pub const H = struct {
     pub const WIDE_XOR = 287;
     pub const DUP_SHIFT_XOR = 288;
     pub const DUP_ISZERO_JUMPI = 289;
+    pub const PUSH_PUSH = 290;
     /// Four fused forms per binary operation: PUSH+OP, DUPn+OP, SWAPn+OP,
     /// PUSH+SWAP1+OP.
-    pub const BIN = 290;
+    pub const BIN = 291;
     pub const PROF = BIN + 4 * BINOPS.len;
     pub const COUNT = PROF + 1;
 };
@@ -310,6 +311,14 @@ const Builder = struct {
     inline fn fusable(b: *const Builder, op: u8) bool {
         return fused[op] != 0 and b.tab[op].need != INVALID;
     }
+    /// Whether a PUSH of a value that fits 32 bits fuses with the opcodes
+    /// after it. Mirrors the PUSH cases in `region`.
+    fn pushFuses(b: *const Builder, imm: U, nb: u8, after: u8) bool {
+        if (nb == 0x56 or nb == 0x57 or nb == 0x51 or nb == 0x52) return true;
+        if (b.fusable(nb)) return true;
+        if (imm == 0 and nb == 0x50) return true;
+        return nb == 0x90 and (b.fusable(after) or (after == 4 and imm != 0));
+    }
 };
 
 /// Compile from `start`, which must begin an instruction, to the next
@@ -440,6 +449,23 @@ fn region(s: *Schedule, code: []const u8, fork: u32, start: usize) u32 {
             } else {
                 pc = next;
                 if (imm <= 0xffffffff) {
+                    // Two small PUSHes share one dispatch, unless the second
+                    // one has a better fusion with what follows it.
+                    const op2: u8 = if (next < n) cd[next] else 0;
+                    if (op2 >= 0x5f and op2 <= 0x7f and b.tab[op2].need != INVALID) {
+                        const len2: usize = op2 - 0x5f;
+                        const next2 = next + 1 + len2;
+                        const imm2: U = if (len2 != 0) immediate(code, next + 1, len2) else 0;
+                        const nb2: u8 = if (next2 < n) cd[next2] else 0;
+                        const after2: u8 = if (next2 + 1 < n) cd[next2 + 1] else 0;
+                        if (imm2 <= 0xffffffff and !b.pushFuses(imm2, nb2, after2)) {
+                            b.use(op2);
+                            b.emit(H.PUSH_PUSH, 0, 0);
+                            b.s.items[b.out - 1] = @as(u64, @intCast(imm)) | @as(u64, @intCast(imm2)) << 32;
+                            pc = next2;
+                            continue;
+                        }
+                    }
                     b.emit(H.PUSH, 0, @intCast(imm));
                 } else if (imm <= 0xffffffffffffffff) {
                     b.emit(H.PUSH64, 0, 0);

@@ -357,6 +357,28 @@ fn arithmetic() void {
             }
         }
         check(&p, want[0..n], "fused arithmetic, deep forms");
+
+        // MULMOD over one wide modulus (the cached Barrett path), with edge
+        // moduli and operands at and above the modulus.
+        p = Prog{};
+        n = 0;
+        const wide = switch (i % 5) {
+            0 => m | (@as(U, 2) << 192),
+            1 => @as(U, 1) << 255,
+            2 => ~@as(U, 0),
+            3 => 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001,
+            else => (@as(U, 2) << 192) | (m >> 70),
+        };
+        for ([_][2]U{ .{ a, b }, .{ x, a }, .{ wide - 1, wide - 1 }, .{ ~@as(U, 0), ~@as(U, 0) }, .{ wide, b }, .{ b, 1 }, .{ 0, a } }) |pair| {
+            p.push(wide);
+            p.push(pair[1]);
+            p.push(pair[0]);
+            p.op(0x09);
+            p.keep();
+            want[n] = gmpMod(pair[0], pair[1], wide, true);
+            n += 1;
+        }
+        check(&p, want[0..n], "mulmod barrett");
     }
 }
 
