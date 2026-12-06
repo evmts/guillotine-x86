@@ -1,0 +1,60 @@
+//! Minimal libc surface used by the host glue. Declared by hand so the host
+//! does not depend on std.Io or translate-c.
+pub const FILE = opaque {};
+pub extern "c" fn malloc(n: usize) ?*anyopaque;
+pub extern "c" fn calloc(n: usize, m: usize) ?*anyopaque;
+pub extern "c" fn realloc(p: ?*anyopaque, n: usize) ?*anyopaque;
+pub extern "c" fn aligned_alloc(a: usize, n: usize) ?*anyopaque;
+pub extern "c" fn free(p: ?*anyopaque) void;
+pub extern "c" fn abort() noreturn;
+pub extern "c" fn exit(code: c_int) noreturn;
+pub extern "c" fn memmove(d: [*]u8, s: [*]const u8, n: usize) [*]u8;
+pub extern "c" fn memcmp(a: ?*const anyopaque, b: ?*const anyopaque, n: usize) c_int;
+pub extern "c" fn strlen(s: [*:0]const u8) usize;
+pub extern "c" fn strcmp(a: [*:0]const u8, b: [*:0]const u8) c_int;
+pub extern "c" fn strstr(a: [*:0]const u8, b: [*:0]const u8) ?[*:0]const u8;
+pub extern "c" fn strdup(a: [*:0]const u8) ?[*:0]u8;
+pub extern "c" fn strtol(s: [*:0]const u8, end: ?*[*:0]const u8, base: c_int) c_long;
+pub extern "c" fn atoi(s: [*:0]const u8) c_int;
+pub extern "c" fn printf(fmt: [*:0]const u8, ...) c_int;
+pub extern "c" fn fprintf(f: *FILE, fmt: [*:0]const u8, ...) c_int;
+pub extern "c" fn snprintf(buf: [*]u8, n: usize, fmt: [*:0]const u8, ...) c_int;
+pub extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*FILE;
+pub extern "c" fn fclose(f: *FILE) c_int;
+pub extern "c" fn fread(p: [*]u8, size: usize, n: usize, f: *FILE) usize;
+pub extern "c" fn fwrite(p: [*]const u8, size: usize, n: usize, f: *FILE) usize;
+pub extern "c" fn fseek(f: *FILE, off: c_long, whence: c_int) c_int;
+pub extern "c" fn ftell(f: *FILE) c_long;
+pub extern "c" fn fflush(f: ?*FILE) c_int;
+pub extern "c" fn ferror(f: *FILE) c_int;
+pub extern "c" fn fputs(s: [*:0]const u8, f: *FILE) c_int;
+pub extern "c" fn fputc(c: c_int, f: *FILE) c_int;
+pub extern "c" fn puts(s: [*:0]const u8) c_int;
+pub extern "c" fn perror(s: [*:0]const u8) void;
+pub extern "c" var stdout: *FILE;
+pub extern "c" var stderr: *FILE;
+pub const timespec = extern struct { sec: i64, nsec: i64 };
+pub extern "c" fn clock_gettime(id: c_int, t: *timespec) c_int;
+pub const CLOCK_MONOTONIC = 1;
+pub extern "c" fn mmap(addr: ?*anyopaque, n: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) ?*anyopaque;
+pub const PROT_READ = 1;
+pub const PROT_WRITE = 2;
+pub const MAP_PRIVATE = 2;
+pub const MAP_ANONYMOUS = 0x20;
+pub const MAP_NORESERVE = 0x4000;
+pub const pthread_t = c_ulong;
+pub const pthread_attr_t = extern struct { opaque_: [64]u8 align(8) };
+pub extern "c" fn pthread_attr_init(a: *pthread_attr_t) c_int;
+pub extern "c" fn pthread_attr_setstacksize(a: *pthread_attr_t, n: usize) c_int;
+pub extern "c" fn pthread_attr_destroy(a: *pthread_attr_t) c_int;
+pub extern "c" fn pthread_create(t: *pthread_t, a: ?*const pthread_attr_t, f: *const fn (?*anyopaque) callconv(.c) ?*anyopaque, arg: ?*anyopaque) c_int;
+pub extern "c" fn pthread_join(t: pthread_t, ret: ?*?*anyopaque) c_int;
+pub const FTW_F = 0;
+pub extern "c" fn ftw(dir: [*:0]const u8, f: *const fn ([*:0]const u8, ?*const anyopaque, c_int) callconv(.c) c_int, nopenfd: c_int) c_int;
+pub extern "c" fn qsort(base: ?*anyopaque, n: usize, size: usize, cmp: *const fn (?*const anyopaque, ?*const anyopaque) callconv(.c) c_int) void;
+
+pub fn now() u64 {
+    var t: timespec = undefined;
+    if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) abort();
+    return @as(u64, @intCast(t.sec)) * 1000000000 + @as(u64, @intCast(t.nsec));
+}

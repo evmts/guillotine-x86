@@ -8,7 +8,7 @@ CFBOX="$HOME/.vibe-orch/bin/cfbox"
 NEED_EEST="${NEED_EEST:-0}"
 NEED_BENCH="${NEED_BENCH:-0}"
 USE_BUILD_CACHE="${USE_BUILD_CACHE:-0}"
-CMD="${*:-zig version && zig build test}"
+CMD="${*:-zig version && zig build -Dcpu=x86_64_v3 && ./zig-out/bin/guillotine-x86-tests}"
 
 ZIG_URL=$("$CFBOX" sign --hours 24 cache/guillotine-zig-toolchain.tzst)
 DEPS_URL=$("$CFBOX" sign --hours 24 cache/guillotine-cc-deps.tzst)
