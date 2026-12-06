@@ -21,6 +21,17 @@ The fleet composite is `micro^0.35 × combo^0.30 × realistic^0.35` with per-wor
 
 Composites move by about ±5% between containers. Ratios inside one run are the reliable figures. Earlier runs of this same code in other containers measured 1.93× to 2.08× warm and 2.03× to 2.11× cold.
 
+### Confirmation through the fleet script
+
+The bench binary is published to the fleet cache (`cache/guillotine-x86-bin.tzst`, via `PUBLISH_BIN=1 ./scripts/cf_run.sh`). The shared `evm-hillclimb/scripts/cf_hillclimb.sh` then ran it in Cloudflare job `98ff917301d3902c4109b223` with no build step of ours involved:
+
+| Mode | Parity across 4 engines | x86 | C++ | C |
+| --- | --- | ---: | ---: | ---: |
+| Warm | 100% exact, 214 workloads | 2.205× | 1.623× | 1.453× |
+| Cold | 100% exact, 214 workloads | 2.182× | 1.517× | 1.528× |
+
+Overall score for x86 in that job: 2.197×.
+
 ### By category (x86 vs Zig, geomean)
 
 | Category | Warm | Cold | | Category | Warm | Cold |
