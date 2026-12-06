@@ -1,0 +1,12 @@
+.lake/
+build/
+dist/
+node_modules/
+zig-out/
+.zig-cache/
+*.o
+*.a
+*.dex
+*.jar
+*.wasm
+*.profraw
