@@ -233,7 +233,7 @@ HANDLER gx_t0_loop
 .Lt0_jumpdest:
     mov rdx, [r14+C_MAP]
     test rdx, rdx
-    jz 1f
+    jz 2f
     mov ecx, [rdx+rax*4]
     cmp ecx, SEEN
     jae 1f
@@ -245,6 +245,42 @@ HANDLER gx_t0_loop
 1:
     inc rax
     mov [r14+C_PC], rax
+    jmp qword ptr [r14+C_T0]
+2:
+    // No schedule yet: skip a whole run of JUMPDESTs with one AVX2 compare
+    // per 32 bytes, charging one gas each. The traced loop steps singly.
+    lea rdx, [rip + gx_t0_loop]
+    cmp [r14+C_T0], rdx
+    jne 1b
+    lea rcx, [rax+1]
+    mov rdi, [r14+C_CODELEN]
+3:
+    lea rdx, [rcx+32]
+    cmp rdx, rdi
+    ja 5f
+    vmovdqu ymm0, [rsi+rcx]
+    vpcmpeqb ymm0, ymm0, [rip + jd_5b]
+    vpmovmskb edx, ymm0
+    vzeroupper
+    not edx
+    tzcnt edx, edx
+    sub r13, rdx
+    jb h_fail
+    add rcx, rdx
+    cmp edx, 32
+    je 3b
+    jmp 6f
+5:
+    cmp rcx, rdi
+    jae 6f
+    cmp byte ptr [rsi+rcx], 0x5b
+    jne 6f
+    sub r13, 1
+    jb h_fail
+    inc rcx
+    jmp 5b
+6:
+    mov [r14+C_PC], rcx
     jmp qword ptr [r14+C_T0]
 
 .Lt0_jumpi:
@@ -453,6 +489,10 @@ jd_first:
 jd_span:
     .byte 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
     .byte 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+jd_5b:
+  .rept 32
+    .byte 0x5b
+  .endr
     .text
 
 // ---- Stack ----
@@ -548,74 +588,32 @@ HANDLER op_jumpi
     DROP 2
     xor edx, edx
     LAND
-.macro TAKE
+// A static jump first resolves its target through the map. Once the target
+// has a compiled block, the item rewrites itself: its operand becomes the
+// block's item index and its handler becomes the `_d` twin below, which loads
+// the next ip without touching the map.
+.macro TAKE_MAP base
     mov eax, [r12+8]
+    mov rcx, [r14+C_MAP]
+    mov ecx, [rcx+rax*4]
+    cmp ecx, SEEN
+    jae 9f
+    mov [r12+8], ecx
+    lea rdx, [rip + \base\()_d]
+    mov [r12], rdx
+    mov r12, [r14+C_ITEMS]
+    lea r12, [r12+rcx*8]
+    jmp qword ptr [r12]
+9:
     xor edx, edx
-    LAND
+    jmp land_slow
 .endm
-HANDLER h_jump_s
-    TAKE
-HANDLER h_fall
+.macro TAKE_DIRECT base
     mov eax, [r12+8]
-    mov edx, 1
-    LAND
-HANDLER h_jumpi_s
-    mov rax, r8
-    or rax, r9
-    or rax, r10
-    or rax, r11
-    DROP 1
-    jnz 1f
-    NEXT2
-1:
-    TAKE
-HANDLER h_iszero_jumpi
-    mov rax, r8
-    or rax, r9
-    or rax, r10
-    or rax, r11
-    DROP 1
-    jz 1f
-    NEXT2
-1:
-    TAKE
-HANDLER h_lt_jumpi
-    cmp r8, [rbx-32]
-    sbb r9, [rbx-24]
-    sbb r10, [rbx-16]
-    sbb r11, [rbx-8]
-    DROP 2
-    jb 1f
-    NEXT2
-1:
-    TAKE
-HANDLER h_gt_jumpi
-    mov rax, [rbx-32]
-    cmp rax, r8
-    mov rax, [rbx-24]
-    sbb rax, r9
-    mov rax, [rbx-16]
-    sbb rax, r10
-    mov rax, [rbx-8]
-    sbb rax, r11
-    DROP 2
-    jb 1f
-    NEXT2
-1:
-    TAKE
-HANDLER h_eq_jumpi
-    xor r8, [rbx-32]
-    xor r9, [rbx-24]
-    xor r10, [rbx-16]
-    xor r11, [rbx-8]
-    or r8, r9
-    or r10, r11
-    or r8, r10
-    DROP 2
-    jz 1f
-    NEXT2
-1:
-    TAKE
+    mov r12, [r14+C_ITEMS]
+    lea r12, [r12+rax*8]
+    jmp qword ptr [r12]
+.endm
 // DUPa, DUPb, compare, PUSH target, JUMPI. The stack is left unchanged.
 // rsi points at the first duplicate, rdi at the second.
 .macro PAIR_SETUP
@@ -645,21 +643,81 @@ HANDLER h_eq_jumpi
     mov rax, [\p+24]
     sbb rax, [\q+24]
 .endm
-HANDLER h_dup_dup_lt_jumpi
+.macro JUMPERS sfx, take
+HANDLER h_jump_s\sfx
+    \take h_jump_s
+HANDLER h_jumpi_s\sfx
+    mov rax, r8
+    or rax, r9
+    or rax, r10
+    or rax, r11
+    DROP 1
+    jnz 1f
+    NEXT2
+1:
+    \take h_jumpi_s
+HANDLER h_iszero_jumpi\sfx
+    mov rax, r8
+    or rax, r9
+    or rax, r10
+    or rax, r11
+    DROP 1
+    jz 1f
+    NEXT2
+1:
+    \take h_iszero_jumpi
+HANDLER h_lt_jumpi\sfx
+    cmp r8, [rbx-32]
+    sbb r9, [rbx-24]
+    sbb r10, [rbx-16]
+    sbb r11, [rbx-8]
+    DROP 2
+    jb 1f
+    NEXT2
+1:
+    \take h_lt_jumpi
+HANDLER h_gt_jumpi\sfx
+    mov rax, [rbx-32]
+    cmp rax, r8
+    mov rax, [rbx-24]
+    sbb rax, r9
+    mov rax, [rbx-16]
+    sbb rax, r10
+    mov rax, [rbx-8]
+    sbb rax, r11
+    DROP 2
+    jb 1f
+    NEXT2
+1:
+    \take h_gt_jumpi
+HANDLER h_eq_jumpi\sfx
+    xor r8, [rbx-32]
+    xor r9, [rbx-24]
+    xor r10, [rbx-16]
+    xor r11, [rbx-8]
+    or r8, r9
+    or r10, r11
+    or r8, r10
+    DROP 2
+    jz 1f
+    NEXT2
+1:
+    \take h_eq_jumpi
+HANDLER h_dup_dup_lt_jumpi\sfx
     PAIR_SETUP
     CMP_MEM rdi, rsi
     jb 1f
     NEXT2
 1:
-    TAKE
-HANDLER h_dup_dup_gt_jumpi
+    \take h_dup_dup_lt_jumpi
+HANDLER h_dup_dup_gt_jumpi\sfx
     PAIR_SETUP
     CMP_MEM rsi, rdi
     jb 1f
     NEXT2
 1:
-    TAKE
-HANDLER h_dup_dup_eq_jumpi
+    \take h_dup_dup_gt_jumpi
+HANDLER h_dup_dup_eq_jumpi\sfx
     PAIR_SETUP
     mov rax, [rsi]
     xor rax, [rdi]
@@ -675,8 +733,8 @@ HANDLER h_dup_dup_eq_jumpi
     jz 1f
     NEXT2
 1:
-    TAKE
-HANDLER h_dup_iszero_jumpi
+    \take h_dup_dup_eq_jumpi
+HANDLER h_dup_iszero_jumpi\sfx
     HOME
     movzx eax, word ptr [r12+12]
     shl eax, 5
@@ -689,10 +747,10 @@ HANDLER h_dup_iszero_jumpi
     jz 1f
     NEXT2
 1:
-    TAKE
+    \take h_dup_iszero_jumpi
 // SWAPn, PUSH1 k, SWAP1, SUB, DUP1, SWAPn+1, SWAP1, PUSH target, JUMPI:
 // subtract k from the counter in slot n and loop while it is nonzero.
-HANDLER h_countdown
+HANDLER h_countdown\sfx
     movzx eax, word ptr [r12+12]
     movzx ecx, al
     shr eax, 8
@@ -717,7 +775,14 @@ HANDLER h_countdown
     jnz 1f
     NEXT2
 1:
-    TAKE
+    \take h_countdown
+.endm
+JUMPERS _m, TAKE_MAP
+JUMPERS _d, TAKE_DIRECT
+HANDLER h_fall
+    mov eax, [r12+8]
+    mov edx, 1
+    LAND
 
 // ---- Memory ----
 HANDLER op_mload
@@ -1178,13 +1243,13 @@ gx_handlers:
     .quad h_fail, h_fail, op_host_fa, h_fail, h_fail, op_host_fd, h_fail, op_host_ff
     // 256
     .quad h_begin, h_fail, h_push, h_push64, h_push256, h_popn
-    .quad h_jump_s, h_jumpi_s, h_iszero_jumpi, h_lt_jumpi, h_gt_jumpi, h_eq_jumpi
+    .quad h_jump_s_m, h_jumpi_s_m, h_iszero_jumpi_m, h_lt_jumpi_m, h_gt_jumpi_m, h_eq_jumpi_m
     .quad h_mask160, h_dup2_mstore, h_push_mload, h_push_mstore, h_fall
     .quad h_mload_push_sar, h_dup_add_mload, h_dup1_swap2_mul, h_dup1_swap2_add
-    .quad h_dup_dup_lt_jumpi, h_dup_dup_gt_jumpi, h_dup_dup_eq_jumpi
-    .quad h_push_swap1_div, h_mul_add, h_swap1_pop, h_countdown
+    .quad h_dup_dup_lt_jumpi_m, h_dup_dup_gt_jumpi_m, h_dup_dup_eq_jumpi_m
+    .quad h_push_swap1_div, h_mul_add, h_swap1_pop, h_countdown_m
     .quad h_wide_add, h_wide_and, h_wide_or, h_wide_xor
-    .quad h_dup_shift_xor, h_dup_iszero_jumpi
+    .quad h_dup_shift_xor, h_dup_iszero_jumpi_m
   .irp name, ADD, MUL, SUB, DIV, SDIV, MOD, SMOD, LT, GT, SLT, SGT, EQ, AND, OR, XOR, BYTE, SHL, SHR, SAR
     .quad imm_\name, dup_\name, swap_\name, rimm_\name
   .endr

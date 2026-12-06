@@ -301,6 +301,62 @@ fn arithmetic() void {
             n += 1;
         }
         check(&p, want[0..n], "fused arithmetic");
+
+        // DUP1+OP, SWAP1+OP, and deeper DUPn/SWAPn forms.
+        p = Prog{};
+        n = 0;
+        for (analysis.BINOPS) |op| {
+            p.push(a);
+            p.op(0x80);
+            p.op(op);
+            p.keep();
+            want[n] = reference(op, a, a);
+            n += 1;
+            p.push(a);
+            p.push(b);
+            p.op(0x90);
+            p.op(op);
+            p.keep();
+            want[n] = reference(op, a, b);
+            n += 1;
+            p.push(x);
+            p.push(m);
+            p.push(b);
+            p.push(a);
+            p.op(0x83);
+            p.op(op);
+            p.keep();
+            p.op(0x50);
+            p.op(0x50);
+            p.op(0x50);
+            want[n] = reference(op, x, a);
+            n += 1;
+            p.push(a);
+            p.push(m);
+            p.push(b);
+            p.push(x);
+            p.op(0x92);
+            p.op(op);
+            p.keep();
+            p.op(0x50);
+            p.op(0x50);
+            want[n] = reference(op, a, b);
+            n += 1;
+        }
+        // EXP with power-of-two and tiny bases.
+        const pow2 = @as(U, 1) << @intCast(limb() % 256);
+        const small = limb() % 300;
+        for ([_]U{ pow2, 0, 1, 2 }) |base| {
+            for ([_]U{ small, 0, 1, b }) |power| {
+                p.push(power);
+                p.push(base);
+                p.op(0x0a);
+                p.keep();
+                want[n] = expRef(base, power);
+                n += 1;
+            }
+        }
+        check(&p, want[0..n], "fused arithmetic, deep forms");
     }
 }
 
@@ -442,6 +498,34 @@ fn tiers() void {
     expect(pre.precompile(&world, 256, &[_]u8{}, 6900).status == 1, "p256 empty input");
 }
 
+/// Nanoseconds per hash for the assembly Keccak and the compiler's, as a
+/// quick check that the hand-written permutation is not the slower one.
+fn keccakSpeed() void {
+    var buf: [4096]u8 = undefined;
+    for (&buf, 0..) |*x, i| x.* = @truncate(i *% 31 +% 5);
+    for ([_]usize{ 32, 64, 85, 136, 4096 }) |len| {
+        const rounds: usize = if (len > 1000) 20000 else 400000;
+        var out: [32]u8 = undefined;
+        var best_asm: u64 = std.math.maxInt(u64);
+        var best_std: u64 = std.math.maxInt(u64);
+        for (0..5) |_| {
+            var t = c.now();
+            for (0..rounds) |_| {
+                evm.gx_keccak256(&buf, len, &out);
+                buf[0] = out[0];
+            }
+            best_asm = @min(best_asm, c.now() - t);
+            t = c.now();
+            for (0..rounds) |_| {
+                std.crypto.hash.sha3.Keccak256.hash(buf[0..len], &out, .{});
+                buf[0] = out[0];
+            }
+            best_std = @min(best_std, c.now() - t);
+        }
+        _ = c.printf("keccak %4zu bytes: asm %6.1f ns, std %6.1f ns\n", len, @as(f64, @floatFromInt(best_asm)) / @as(f64, @floatFromInt(rounds)), @as(f64, @floatFromInt(best_std)) / @as(f64, @floatFromInt(rounds)));
+    }
+}
+
 fn all(_: ?*anyopaque) callconv(.c) ?*anyopaque {
     analysis.init();
     world = evm.World.init(.Osaka);
@@ -453,12 +537,13 @@ fn all(_: ?*anyopaque) callconv(.c) ?*anyopaque {
     _ = c.puts("arithmetic ok");
     evm.clear(&world.arena);
     _ = c.printf("unit tests passed (%zu checks)\n", checks);
+    if (speed) keccakSpeed();
     return null;
 }
 
+var speed = false;
 pub export fn main(argc: c_int, argv: [*][*:0]u8) c_int {
-    _ = argc;
-    _ = argv;
+    speed = argc > 1 and c.strcmp(argv[1], "--speed") == 0;
     var attr: c.pthread_attr_t = undefined;
     var t: c.pthread_t = undefined;
     if (c.pthread_attr_init(&attr) != 0 or c.pthread_attr_setstacksize(&attr, 256 << 20) != 0) return 2;

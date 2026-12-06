@@ -546,7 +546,11 @@ fn region(s: *Schedule, code: []const u8, fork: u32, start: usize) u32 {
                 pc += 2;
             } else if (b.fusable(nb)) {
                 b.use(nb);
-                b.emit(fused[nb] + @as(u32, if (dup) 1 else 2), if (dup) op - 0x7f else op - 0x8f, 0);
+                // The operand locates the n-th word from the stack pointer:
+                // (1-n)*32 for DUPn, -32n for SWAPn.
+                const nth: i32 = if (dup) op - 0x7f else op - 0x8f;
+                const disp: i32 = if (dup) (1 - nth) * 32 else -32 * nth;
+                b.emit(fused[nb] + @as(u32, if (dup) 1 else 2), @intCast(nth), @bitCast(disp));
                 pc += 1;
             } else if (op == 0x81 and nb == 0x52) {
                 b.use(nb);

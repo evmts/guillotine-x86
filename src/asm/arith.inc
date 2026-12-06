@@ -17,28 +17,40 @@ HANDLER op_\name
     jmp core_\name
 .endm
 
-.macro FUSED name
+// Generic fused entries. The operand word of DUPn+OP holds (1-n)*32 and of
+// SWAPn+OP holds -32n, so the n-th word is one lea away. `rcore_X` is the
+// core with the operands reversed: `a` at [rsi], `b` in the top registers.
+// Routing PUSH+OP and DUPn+OP through it keeps the top word in registers
+// instead of bouncing it through its home slot.
+.macro GEN_IMM name
 HANDLER imm_\name
-    HOME
-    mov rsi, rbx
-    mov r8d, [r12+8]
-    ZERO_HI
+    mov eax, [r12+8]
+    mov [r14+S_B], rax
+    mov qword ptr [r14+S_B+8], 0
+    mov qword ptr [r14+S_B+16], 0
+    mov qword ptr [r14+S_B+24], 0
+    lea rsi, [r14+S_B]
     add r12, 8
-    jmp core_\name
+    jmp rcore_\name
+.endm
+.macro GEN_DUP name
 HANDLER dup_\name
-    HOME
-    mov rsi, rbx
-    movzx eax, word ptr [r12+12]
-    shl eax, 5
-    neg rax
-    LOADTOP rbx+rax, 32
+    movsxd rax, dword ptr [r12+8]
+    lea rsi, [rbx+rax]
     add r12, 8
-    jmp core_\name
+    test eax, eax
+    jnz rcore_\name
+    // DUP1: both operands are the top word.
+    HOME
+    jmp rcore_\name
+.endm
+.macro GEN_SWAP name
 HANDLER swap_\name
-    movzx eax, word ptr [r12+12]
-    shl eax, 5
-    mov rsi, rbx
-    sub rsi, rax
+    movsxd rax, dword ptr [r12+8]
+    add r12, 8
+    cmp eax, -32
+    je 1f
+    lea rsi, [rbx+rax]
     mov rax, [rsi]
     mov rcx, [rsi+8]
     mov rdx, [rsi+16]
@@ -53,8 +65,15 @@ HANDLER swap_\name
     mov r11, rdi
     lea rsi, [rbx-32]
     sub rbx, 32
-    add r12, 8
     jmp core_\name
+1:
+    // SWAP1: the swapped slot dies with the pop, so only the operand
+    // order changes.
+    lea rsi, [rbx-32]
+    sub rbx, 32
+    jmp rcore_\name
+.endm
+.macro GEN_RIMM name
 HANDLER rimm_\name
     mov eax, [r12+8]
     mov [r14+S_B], rax
@@ -63,6 +82,25 @@ HANDLER rimm_\name
     mov qword ptr [r14+S_B+24], 0
     lea rsi, [r14+S_B]
     add r12, 8
+    jmp core_\name
+.endm
+// Reverse core for operations with no cheap reversed form: move `a` into
+// the registers and `b` into scratch, then run the forward core.
+.macro RCORE_SWAP name
+HANDLER rcore_\name
+    mov rax, [rsi]
+    mov rcx, [rsi+8]
+    mov rdx, [rsi+16]
+    mov rdi, [rsi+24]
+    mov [r14+S_B], r8
+    mov [r14+S_B+8], r9
+    mov [r14+S_B+16], r10
+    mov [r14+S_B+24], r11
+    mov r8, rax
+    mov r9, rcx
+    mov r10, rdx
+    mov r11, rdi
+    lea rsi, [r14+S_B]
     jmp core_\name
 .endm
 
@@ -109,44 +147,131 @@ HANDLER core_SUB
     sbb r10, [rsi+16]
     sbb r11, [rsi+24]
     NEXT
+// [rsi] - top
+HANDLER rcore_SUB
+    mov rax, [rsi]
+    sub rax, r8
+    mov r8, rax
+    mov rax, [rsi+8]
+    sbb rax, r9
+    mov r9, rax
+    mov rax, [rsi+16]
+    sbb rax, r10
+    mov r10, rax
+    mov rax, [rsi+24]
+    sbb rax, r11
+    mov r11, rax
+    NEXT
+    .set rcore_ADD, core_ADD
+HANDLER imm_ADD
+    mov eax, [r12+8]
+    add r8, rax
+    adc r9, 0
+    adc r10, 0
+    adc r11, 0
+    NEXT2
+    .set rimm_ADD, imm_ADD
+HANDLER dup_ADD
+    movsxd rax, dword ptr [r12+8]
+    test eax, eax
+    jz 1f
+    add r8, [rbx+rax]
+    adc r9, [rbx+rax+8]
+    adc r10, [rbx+rax+16]
+    adc r11, [rbx+rax+24]
+    NEXT2
+1:
+    add r8, r8
+    adc r9, r9
+    adc r10, r10
+    adc r11, r11
+    NEXT2
+// k - top
+HANDLER imm_SUB
+    mov eax, [r12+8]
+    sub rax, r8
+    mov r8, rax
+    mov eax, 0
+    sbb rax, r9
+    mov r9, rax
+    mov eax, 0
+    sbb rax, r10
+    mov r10, rax
+    mov eax, 0
+    sbb rax, r11
+    mov r11, rax
+    NEXT2
+// top - k
+HANDLER rimm_SUB
+    mov eax, [r12+8]
+    sub r8, rax
+    sbb r9, 0
+    sbb r10, 0
+    sbb r11, 0
+    NEXT2
+// n-th word - top
+HANDLER dup_SUB
+    movsxd rax, dword ptr [r12+8]
+    test eax, eax
+    jz 1f
+    mov rcx, [rbx+rax]
+    sub rcx, r8
+    mov r8, rcx
+    mov rcx, [rbx+rax+8]
+    sbb rcx, r9
+    mov r9, rcx
+    mov rcx, [rbx+rax+16]
+    sbb rcx, r10
+    mov r10, rcx
+    mov rcx, [rbx+rax+24]
+    sbb rcx, r11
+    mov r11, rcx
+    NEXT2
+1:
+    xor r8d, r8d
+    ZERO_HI
+    NEXT2
 
 // ---- MUL ----
-// r8..r11 = low 256 bits of r8..r11 * [rsi]. BMI2 mulx keeps the flags free
-// for the carry chain; the four terms that only reach limb 3 use imul.
-// Clobbers rax rcx rdx rdi rbp.
-    .p2align 4
-mul_mem:
+// r8..r11 = low 256 bits of r8..r11 * b, where b0..b3 are memory or
+// register operands. BMI2 mulx keeps the flags free for the carry chain; the
+// four terms that only reach limb 3 use imul. Clobbers rax rcx rdx rdi rbp.
+.macro MUL4 b0, b1, b2, b3
     mov rdx, r8
-    mulx rax, rcx, [rsi]
-    imul r11, [rsi]
-    mulx rdi, rbp, [rsi+8]
+    mulx rax, rcx, \b0
+    imul r11, \b0
+    mulx rdi, rbp, \b1
     add rax, rbp
     adc rdi, 0
-    mulx rbp, r8, [rsi+16]
+    mulx rbp, r8, \b2
     add rdi, r8
     adc rbp, 0
     add r11, rbp
-    imul rdx, [rsi+24]
+    imul rdx, \b3
     add r11, rdx
     mov rdx, r9
-    mulx rbp, r8, [rsi]
+    mulx rbp, r8, \b0
     add rax, r8
     adc rdi, rbp
     adc r11, 0
-    mulx rbp, r8, [rsi+8]
+    mulx rbp, r8, \b1
     add rdi, r8
     adc r11, rbp
-    imul rdx, [rsi+16]
+    imul rdx, \b2
     add r11, rdx
     mov rdx, r10
-    mulx rbp, r8, [rsi]
+    mulx rbp, r8, \b0
     add rdi, r8
     adc r11, rbp
-    imul rdx, [rsi+8]
+    imul rdx, \b1
     add r11, rdx
     mov r8, rcx
     mov r9, rax
     mov r10, rdi
+.endm
+    .p2align 4
+mul_mem:
+    MUL4 [rsi], [rsi+8], [rsi+16], [rsi+24]
     ret
 
 HANDLER op_MUL
@@ -166,8 +291,21 @@ HANDLER core_MUL
     mov r9, rdx
     NEXT
 1:
-    call mul_mem
+    MUL4 [rsi], [rsi+8], [rsi+16], [rsi+24]
     NEXT
+    .set rcore_MUL, core_MUL
+// k * top: one mulx chain.
+HANDLER imm_MUL
+    mov edx, [r12+8]
+    mulx rax, r8, r8
+    mulx rcx, r9, r9
+    imul r11, rdx
+    add r9, rax
+    mulx rax, r10, r10
+    adc r10, rcx
+    adc r11, rax
+    NEXT2
+    .set rimm_MUL, imm_MUL
 
 // One row of the full 4x4 product: U[i..i+4] += r8..r11 * b[i], with the two
 // carry chains of mulx/adcx/adox.
@@ -563,8 +701,59 @@ HANDLER op_addmod
     mov rax, [rbx-64]
     or rax, [rbx-56]
     or rax, [rbx-48]
-    or rax, [rbx-40]
+    mov rcx, [rbx-40]
+    or rax, rcx
     jz .Lmod_zero
+    // With the top bit of m set, a + b < 4m: at most three subtractions.
+    test rcx, rcx
+    js .Laddmod_sub
+    // Otherwise the same loop is exact and short when a < m and b < m.
+    mov rax, r8
+    sub rax, [rbx-64]
+    mov rax, r9
+    sbb rax, [rbx-56]
+    mov rax, r10
+    sbb rax, [rbx-48]
+    mov rax, r11
+    sbb rax, rcx
+    jae .Laddmod_wide
+    mov rax, [rbx-32]
+    sub rax, [rbx-64]
+    mov rax, [rbx-24]
+    sbb rax, [rbx-56]
+    mov rax, [rbx-16]
+    sbb rax, [rbx-48]
+    mov rax, [rbx-8]
+    sbb rax, rcx
+    jae .Laddmod_wide
+.Laddmod_sub:
+    add r8, [rbx-32]
+    adc r9, [rbx-24]
+    adc r10, [rbx-16]
+    adc r11, [rbx-8]
+    setc cl
+    movzx ecx, cl
+1:
+    // (ecx:top) - m. A negative result means the value is already reduced.
+    mov rax, r8
+    sub rax, [rbx-64]
+    mov rdx, r9
+    sbb rdx, [rbx-56]
+    mov rsi, r10
+    sbb rsi, [rbx-48]
+    mov rdi, r11
+    sbb rdi, [rbx-40]
+    sbb ecx, 0
+    js 2f
+    mov r8, rax
+    mov r9, rdx
+    mov r10, rsi
+    mov r11, rdi
+    jmp 1b
+2:
+    sub rbx, 64
+    NEXT
+.Laddmod_wide:
     add r8, [rbx-32]
     adc r9, [rbx-24]
     adc r10, [rbx-16]
@@ -624,7 +813,11 @@ HANDLER op_mulmod
     sub rbx, 64
     NEXT
 
-// ---- EXP: square and multiply ----
+// ---- EXP ----
+// Bases 0, 1 and powers of two are answered directly. Otherwise square and
+// multiply: the base is squared entirely in registers (rsi r12 r13 r15 hold
+// the second copy of its limbs), and the result is only brought in from
+// scratch for the multiplies the exponent's set bits ask for.
 HANDLER op_exp
     mov rax, [rbx-8]
     test rax, rax
@@ -661,29 +854,55 @@ HANDLER op_exp
     jb h_fail
     mov rax, [rbx-32]
     mov [r14+S_E], rax
-    mov rax, [rbx-24]
-    mov [r14+S_E+8], rax
-    mov rax, [rbx-16]
-    mov [r14+S_E+16], rax
-    mov rax, [rbx-8]
-    mov [r14+S_E+24], rax
+    mov rcx, [rbx-24]
+    mov [r14+S_E+8], rcx
+    mov rdx, [rbx-16]
+    mov [r14+S_E+16], rdx
+    mov rsi, [rbx-8]
+    mov [r14+S_E+24], rsi
+    sub rbx, 32
+    // rdi = nonzero when the exponent is nonzero
+    mov rdi, rax
+    or rdi, rcx
+    or rdi, rdx
+    or rdi, rsi
+    jz .Lexp_one
+    mov rax, r8
+    or rax, r9
+    or rax, r10
+    or rax, r11
+    jz .Lexp_done
+    popcnt rax, r8
+    popcnt rcx, r9
+    add eax, ecx
+    popcnt rcx, r10
+    add eax, ecx
+    popcnt rcx, r11
+    add eax, ecx
+    cmp eax, 1
+    je .Lexp_pow2
+    push r12
+    push r13
+    push r15
+    mov qword ptr [r14+S_R], 1
+    mov qword ptr [r14+S_R+8], 0
+    mov qword ptr [r14+S_R+16], 0
+    mov qword ptr [r14+S_R+24], 0
+5:
+    test byte ptr [r14+S_E], 1
+    jz 6f
+    // result *= base
     mov [r14+S_B], r8
     mov [r14+S_B+8], r9
     mov [r14+S_B+16], r10
     mov [r14+S_B+24], r11
-    sub rbx, 32
-    mov r8d, 1
-    ZERO_HI
-    mov rax, [r14+S_E]
-    or rax, [r14+S_E+8]
-    or rax, [r14+S_E+16]
-    or rax, [r14+S_E+24]
-    jz 9f
-5:
-    test byte ptr [r14+S_E], 1
-    jz 6f
-    lea rsi, [r14+S_B]
-    call mul_mem
+    LOADTOP r14, S_R
+    MUL4 [r14+S_B], [r14+S_B+8], [r14+S_B+16], [r14+S_B+24]
+    mov [r14+S_R], r8
+    mov [r14+S_R+8], r9
+    mov [r14+S_R+16], r10
+    mov [r14+S_R+24], r11
+    LOADTOP r14, S_B
 6:
     shr qword ptr [r14+S_E+24], 1
     rcr qword ptr [r14+S_E+16], 1
@@ -693,21 +912,73 @@ HANDLER op_exp
     or rax, [r14+S_E+8]
     or rax, [r14+S_E+16]
     or rax, [r14+S_E+24]
-    jz 9f
-    mov [r14+S_R], r8
-    mov [r14+S_R+8], r9
-    mov [r14+S_R+16], r10
-    mov [r14+S_R+24], r11
-    LOADTOP r14, S_B
-    lea rsi, [r14+S_B]
-    call mul_mem
-    mov [r14+S_B], r8
-    mov [r14+S_B+8], r9
-    mov [r14+S_B+16], r10
-    mov [r14+S_B+24], r11
-    LOADTOP r14, S_R
+    jz 7f
+    // base *= base
+    mov rsi, r8
+    mov r12, r9
+    mov r13, r10
+    mov r15, r11
+    MUL4 rsi, r12, r13, r15
     jmp 5b
-9:
+7:
+    LOADTOP r14, S_R
+    pop r15
+    pop r13
+    pop r12
+    NEXT
+.Lexp_pow2:
+    // base = 2^k, so the result is 2^(k*e) when that fits, else zero.
+    test r8, r8
+    jz 1f
+    tzcnt rax, r8
+    jmp 4f
+1:
+    test r9, r9
+    jz 2f
+    tzcnt rax, r9
+    add eax, 64
+    jmp 4f
+2:
+    test r10, r10
+    jz 3f
+    tzcnt rax, r10
+    add eax, 128
+    jmp 4f
+3:
+    tzcnt rax, r11
+    add eax, 192
+4:
+    test eax, eax
+    jz .Lexp_one
+    mov rcx, [r14+S_E+8]
+    or rcx, [r14+S_E+16]
+    or rcx, [r14+S_E+24]
+    jnz .Lexp_zero
+    mov rcx, [r14+S_E]
+    cmp rcx, 256
+    jae .Lexp_zero
+    imul rcx, rax
+    cmp rcx, 256
+    jae .Lexp_zero
+    xor eax, eax
+    mov [r14+S_R], rax
+    mov [r14+S_R+8], rax
+    mov [r14+S_R+16], rax
+    mov [r14+S_R+24], rax
+    mov eax, 1
+    shlx rax, rax, rcx
+    shr ecx, 6
+    mov [r14+S_R+rcx*8], rax
+    LOADTOP r14, S_R
+    NEXT
+.Lexp_one:
+    mov r8d, 1
+    ZERO_HI
+    NEXT
+.Lexp_zero:
+    xor r8d, r8d
+    ZERO_HI
+.Lexp_done:
     NEXT
 
 // ---- Comparisons ----
@@ -726,6 +997,63 @@ HANDLER core_LT
     sbb r11, [rsi+24]
     SETBOOL b
     NEXT
+// k < top
+HANDLER imm_LT
+    mov eax, [r12+8]
+    cmp rax, r8
+    setb al
+    or r9, r10
+    or r9, r11
+    setnz cl
+    or al, cl
+    movzx r8d, al
+    ZERO_HI
+    NEXT2
+// top < k
+HANDLER rimm_LT
+    mov eax, [r12+8]
+    cmp r8, rax
+    setb al
+    or r9, r10
+    or r9, r11
+    setz cl
+    and al, cl
+    movzx r8d, al
+    ZERO_HI
+    NEXT2
+// k > top
+HANDLER imm_GT
+    mov eax, [r12+8]
+    cmp rax, r8
+    seta al
+    or r9, r10
+    or r9, r11
+    setz cl
+    and al, cl
+    movzx r8d, al
+    ZERO_HI
+    NEXT2
+// top > k
+HANDLER rimm_GT
+    mov eax, [r12+8]
+    cmp r8, rax
+    seta al
+    or r9, r10
+    or r9, r11
+    setnz cl
+    or al, cl
+    movzx r8d, al
+    ZERO_HI
+    NEXT2
+HANDLER imm_EQ
+    mov eax, [r12+8]
+    xor r8, rax
+    or r8, r9
+    or r10, r11
+    or r8, r10
+    SETBOOL z
+    NEXT2
+    .set rimm_EQ, imm_EQ
 PLAIN GT
 HANDLER core_GT
     mov rax, [rsi]
@@ -791,10 +1119,60 @@ HANDLER core_\name
     \insn r10, [rsi+16]
     \insn r11, [rsi+24]
     NEXT
+    .set rcore_\name, core_\name
 .endm
 BITWISE AND, and
 BITWISE OR, or
 BITWISE XOR, xor
+HANDLER imm_AND
+    mov eax, [r12+8]
+    and r8, rax
+    ZERO_HI
+    NEXT2
+HANDLER imm_OR
+    mov eax, [r12+8]
+    or r8, rax
+    NEXT2
+HANDLER imm_XOR
+    mov eax, [r12+8]
+    xor r8, rax
+    NEXT2
+    .set rimm_AND, imm_AND
+    .set rimm_OR, imm_OR
+    .set rimm_XOR, imm_XOR
+HANDLER dup_AND
+    movsxd rax, dword ptr [r12+8]
+    test eax, eax
+    jz 1f
+    and r8, [rbx+rax]
+    and r9, [rbx+rax+8]
+    and r10, [rbx+rax+16]
+    and r11, [rbx+rax+24]
+1:
+    NEXT2
+HANDLER dup_OR
+    movsxd rax, dword ptr [r12+8]
+    test eax, eax
+    jz 1f
+    or r8, [rbx+rax]
+    or r9, [rbx+rax+8]
+    or r10, [rbx+rax+16]
+    or r11, [rbx+rax+24]
+1:
+    NEXT2
+HANDLER dup_XOR
+    movsxd rax, dword ptr [r12+8]
+    test eax, eax
+    jz 1f
+    xor r8, [rbx+rax]
+    xor r9, [rbx+rax+8]
+    xor r10, [rbx+rax+16]
+    xor r11, [rbx+rax+24]
+    NEXT2
+1:
+    xor r8d, r8d
+    ZERO_HI
+    NEXT2
 HANDLER op_not
     not r8
     not r9
@@ -925,6 +1303,32 @@ HANDLER core_\name
     xor r8d, r8d
     ZERO_HI
     NEXT
+// amount at [rsi], value in the top registers
+HANDLER rcore_\name
+    mov rax, [rsi+8]
+    or rax, [rsi+16]
+    or rax, [rsi+24]
+    jnz 1f
+    mov rcx, [rsi]
+    cmp rcx, 256
+    jae 1f
+    call \routine
+    NEXT
+1:
+    xor r8d, r8d
+    ZERO_HI
+    NEXT
+// PUSH k, shift: the value never leaves the registers.
+HANDLER imm_\name
+    mov ecx, [r12+8]
+    cmp ecx, 256
+    jae 1f
+    call \routine
+    NEXT2
+1:
+    xor r8d, r8d
+    ZERO_HI
+    NEXT2
 .endm
 SHIFT SHL, shl256
 SHIFT SHR, shr256
@@ -942,6 +1346,26 @@ HANDLER core_SAR
     LOADTOP rsi
     call sar256
     NEXT
+HANDLER rcore_SAR
+    mov ecx, 255
+    mov rax, [rsi+8]
+    or rax, [rsi+16]
+    or rax, [rsi+24]
+    jnz 1f
+    mov rax, [rsi]
+    cmp rax, 256
+    jae 1f
+    mov ecx, eax
+1:
+    call sar256
+    NEXT
+HANDLER imm_SAR
+    mov ecx, [r12+8]
+    mov eax, 255
+    cmp ecx, 256
+    cmovae ecx, eax
+    call sar256
+    NEXT2
 
 HANDLER op_signextend
     mov rax, r9
@@ -965,22 +1389,41 @@ HANDLER op_signextend
     DROP 1
     NEXT
 
-FUSED ADD
-FUSED MUL
-FUSED SUB
-FUSED DIV
-FUSED SDIV
-FUSED MOD
-FUSED SMOD
-FUSED LT
-FUSED GT
-FUSED SLT
-FUSED SGT
-FUSED EQ
-FUSED AND
-FUSED OR
-FUSED XOR
-FUSED BYTE
-FUSED SHL
-FUSED SHR
-FUSED SAR
+RCORE_SWAP DIV
+RCORE_SWAP SDIV
+RCORE_SWAP MOD
+RCORE_SWAP SMOD
+RCORE_SWAP BYTE
+
+// Forms without a hand-written handler above.
+GEN_SWAP ADD
+GEN_DUP MUL
+GEN_SWAP MUL
+GEN_SWAP SUB
+  .irp name, DIV, SDIV, MOD, SMOD, SLT, SGT, BYTE
+GEN_IMM \name
+GEN_DUP \name
+GEN_SWAP \name
+GEN_RIMM \name
+  .endr
+  .irp name, LT, GT
+GEN_DUP \name
+GEN_SWAP \name
+  .endr
+GEN_DUP EQ
+GEN_SWAP EQ
+  .irp name, AND, OR, XOR
+GEN_SWAP \name
+  .endr
+  .irp name, SHL, SHR, SAR
+GEN_DUP \name
+GEN_SWAP \name
+GEN_RIMM \name
+  .endr
+
+// Reverse cores that are another forward core with the operands exchanged.
+    .set rcore_LT, core_GT
+    .set rcore_GT, core_LT
+    .set rcore_SLT, core_SGT
+    .set rcore_SGT, core_SLT
+    .set rcore_EQ, core_EQ

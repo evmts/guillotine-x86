@@ -7,6 +7,8 @@ CFBOX="$HOME/.vibe-orch/bin/cfbox"
 
 NEED_EEST="${NEED_EEST:-0}"
 NEED_BENCH="${NEED_BENCH:-0}"
+NEED_HILLCLIMB="${NEED_HILLCLIMB:-0}"
+PEER_BINS="${PEER_BINS:-}"
 USE_BUILD_CACHE="${USE_BUILD_CACHE:-0}"
 CMD="${*:-zig version && zig build -Dcpu=x86_64_v3 && ./zig-out/bin/guillotine-x86-tests}"
 
@@ -16,6 +18,15 @@ EEST_URL=$("$CFBOX" sign --hours 24 cache/guillotine-eest-v21.0.3.tzst)
 GUIL_URL=$("$CFBOX" sign --hours 24 cache/evm2-turbo-guillotine-bins.tzst)
 W45_URL=$("$CFBOX" sign --hours 24 cache/evm2-turbo-workloads-45.tzst)
 BUILD_URL=$("$CFBOX" sign --hours 24 cache/guillotine-x86-build.tzst)
+HC_URL=$("$CFBOX" sign --hours 24 cache/evm-hillclimb-suite.tzst)
+# Peer engine binaries to time in the same container, e.g. PEER_BINS=guillotine-cpp,guillotine-c
+PEER_URLS=""
+if [[ -n "$PEER_BINS" ]]; then
+  IFS=, read -ra _PEERS <<< "$PEER_BINS"
+  for _p in "${_PEERS[@]}"; do
+    PEER_URLS+="$("$CFBOX" sign --hours 24 "cache/${_p}-bin.tzst")"$'\n'
+  done
+fi
 
 "$CFBOX" run --cpu 4 --r2 \
   --env "ZIG_URL=$ZIG_URL" \
@@ -24,6 +35,9 @@ BUILD_URL=$("$CFBOX" sign --hours 24 cache/guillotine-x86-build.tzst)
   --env "GUIL_URL=$GUIL_URL" \
   --env "W45_URL=$W45_URL" \
   --env "BUILD_URL=$BUILD_URL" \
+  --env "HC_URL=$HC_URL" \
+  --env "PEER_URLS=$PEER_URLS" \
+  --env "NEED_HILLCLIMB=$NEED_HILLCLIMB" \
   --env "NEED_EEST=$NEED_EEST" \
   --env "NEED_BENCH=$NEED_BENCH" \
   --env "USE_BUILD_CACHE=$USE_BUILD_CACHE" \
@@ -49,6 +63,20 @@ if [[ "$NEED_BENCH" == "1" ]]; then
   curl -fsS "$W45_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp &
   PIDS+=($!)
 fi
+if [[ "$NEED_HILLCLIMB" == "1" ]]; then
+  mkdir -p /tmp/hillclimb /tmp/bins
+  curl -fsS "$HC_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp/hillclimb &
+  PIDS+=($!)
+  if [[ "$NEED_BENCH" != "1" ]]; then
+    curl -fsS "$GUIL_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp/bins &
+    PIDS+=($!)
+  fi
+fi
+while IFS= read -r _url; do
+  [[ -z "$_url" ]] && continue
+  (curl -fsS "$_url" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp/bins || true) &
+  PIDS+=($!)
+done <<< "$PEER_URLS"
 if [[ "$USE_BUILD_CACHE" == "1" ]]; then
   (curl -fsS "$BUILD_URL" 2>/dev/null | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /work || true) &
   PIDS+=($!)
