@@ -1,6 +1,8 @@
 # VibeLang Zig pilot for guillotine-x86
 
-The [manifest](../vibelang-zig.json) describes 1 regions on [the baseline](https://github.com/evmts/guillotine-x86/tree/644bcc36e14e2801aae78c893a30a5b911074fae). Each declaration expands into the existing Zig at the specified lines. This is an opt-in experiment. The ordinary build still uses the tracked Zig directly.
+The [manifest](../vibelang-zig.json) describes one region on [the baseline](https://github.com/evmts/guillotine-x86/tree/644bcc36e14e2801aae78c893a30a5b911074fae). Each declaration expands into the existing Zig at the specified lines. This is an opt-in experiment. The ordinary build still uses the tracked Zig directly.
+
+The first declaration in [handler.vzig](handler.vzig) is `handler BEGIN 256`. Its layout and field checks come from the form in the manifest.
 
 ## Reproduce
 
