@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "forms": {
+    "handler": {
+      "fields": {
+        "name": "id",
+        "slot": "u16"
+      },
+      "key": "slot",
+      "emit": "    pub const $name = $slot;\n"
+    }
+  },
+  "regions": [
+    {
+      "form": "handler",
+      "file": "src/analysis.zig",
+      "source": "vibelang-zig/handler.vzig",
+      "start": 22,
+      "lines": 36
+    }
+  ]
+}
