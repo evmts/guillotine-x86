@@ -30,13 +30,17 @@ def main():
         for name, r in rows.items():
             if me not in r:
                 continue
-            best = min((r[o]["median_ns"], o) for o in others if o in r)
-            table.append((best[0] / r[me]["median_ns"], name, r[me]["median_ns"], best[1],
-                          r["guillotine"]["median_ns"] / r[me]["median_ns"]))
+            # A failed engine has no row, so a workload may have no peer or no Zig time.
+            peers = [(r[o]["median_ns"], o) for o in others if o in r]
+            if not peers:
+                continue
+            best = min(peers)
+            zig = f"{r['guillotine']['median_ns'] / r[me]['median_ns']:6.3f}x" if "guillotine" in r else "   n/a"
+            table.append((best[0] / r[me]["median_ns"], name, r[me]["median_ns"], best[1], zig))
         table.sort()
         print(f"slowest {worst} relative to the best other engine (ratio, workload, x86 ns, best, vs zig):")
         for ratio, name, ns, who, zig in table[:worst]:
-            print(f"  {ratio:6.3f}x  {name:44s} {ns:12.0f}  {who:15s} zig {zig:6.3f}x")
+            print(f"  {ratio:6.3f}x  {name:44s} {ns:12.0f}  {who:15s} zig {zig}")
 
 
 main()

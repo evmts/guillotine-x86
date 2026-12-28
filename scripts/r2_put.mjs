@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Upload a file to a cfbox signed R2 URL (single PUT for <= 48 MiB, multipart PUT above).
+// Upload a file to a cfbox signed R2 URL (single PUT for <= 32 MiB, multipart PUT above).
 import { openSync, readSync, closeSync, statSync } from "node:fs";
 
 const [file, url] = process.argv.slice(2);
