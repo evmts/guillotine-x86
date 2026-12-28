@@ -1,0 +1,6 @@
+{
+  "README.md": [
+    "src/tests.zig",
+    "src/pre_test.zig"
+  ]
+}

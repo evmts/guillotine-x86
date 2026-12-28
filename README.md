@@ -118,3 +118,15 @@ Neither mode adds a branch to the timed path: tracing swaps the Tier 0 loop addr
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Checking documented behavior
+
+The [execution tests](src/tests.zig) compare plain and fused arithmetic against reference results. Run the [precompile tests](src/pre_test.zig) in the same container. If either toolchain archive returns HTTP 404, the wrapper builds the native dependencies or installs Zig 0.17.1 from pinned sources. Other download errors stop the build.
+
+Run the selected checks in a Cloudflare Container from the repository root.
+
+```sh
+./scripts/cf_run.sh 'zig build -Dcpu=x86_64_v3 && ./zig-out/bin/guillotine-x86-tests && ./zig-out/bin/guillotine-x86-pre-tests'
+```
+
+Update this page in the same change as a [linked test](.smithers/doc-tests.json). The [Smithers check](https://github.com/smithersai/action/blob/201f5da6e2334d60b13ad220f33c391a5403cbab/docs/impact.md) on GitHub checks that dependency. Compilation and test execution stay in Cloudflare.

@@ -55,9 +55,9 @@ if ! command -v zstd >/dev/null 2>&1 || ! dpkg -s libgmp-dev libssl-dev >/dev/nu
 fi
 mkdir -p /opt /tmp/bins /tmp/workloads /tmp/eest
 PIDS=()
-curl -fsS "$ZIG_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C / &
+bash /work/scripts/bootstrap.sh zig &
 PIDS+=($!)
-curl -fsS "$DEPS_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /opt &
+bash /work/scripts/bootstrap.sh deps &
 PIDS+=($!)
 if [[ "$NEED_EEST" == "1" ]]; then
   curl -fsS "$EEST_URL" | zstd -dcq | tar --warning=no-unknown-keyword -xf - -C /tmp/eest &
