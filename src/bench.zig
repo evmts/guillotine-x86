@@ -165,6 +165,11 @@ fn cmpU64(a: ?*const anyopaque, b: ?*const anyopaque) callconv(.c) c_int {
 
 const Args = struct { argc: usize, argv: [*][*:0]u8, rc: c_int = 2 };
 
+fn workloadError(path: [*:0]const u8, reason: [*:0]const u8) c_int {
+    _ = c.fprintf(c.stderr, "Cannot load workload %s (%s)\n", path, reason);
+    return 2;
+}
+
 fn run(args: *Args) c_int {
     var destination: ?[*:0]const u8 = null;
     var profile = false;
@@ -213,11 +218,19 @@ fn run(args: *Args) c_int {
     const cold = eq(mode, "cold");
     if (path == null or (!cold and !eq(mode, "warm")) or min < 1 or max < min) return 2;
     var err: [*:0]const u8 = "";
-    var doc = json.parseFile(path.?, &err) orelse return 2;
+    var doc = json.parseFile(path.?, &err) orelse return workloadError(path.?, err);
+    defer doc.deinit();
     const root = doc.root;
-    const fork = json.cstr(get(root, "hardfork")) orelse return 2;
-    if (json.str(get(root, "name")) == null or get(root, "tx") == null or get(root, "accounts") == null) return 2;
-    if (!eq(fork, "CANCUN") and !eq(fork, "OSAKA") and !eq(fork, "PRAGUE")) return 2;
+    const fork = json.str(get(root, "hardfork")) orelse return workloadError(path.?, "expected a hardfork string");
+    if (!std.mem.eql(u8, fork, "CANCUN") and !std.mem.eql(u8, fork, "PRAGUE") and !std.mem.eql(u8, fork, "OSAKA")) {
+        const fork_json = json.write(get(root, "hardfork")) orelse c.abort();
+        defer c.free(fork_json);
+        _ = c.fprintf(c.stderr, "Workload %s uses unsupported hardfork %s. Choose CANCUN, PRAGUE or OSAKA\n", path.?, fork_json);
+        return 2;
+    }
+    if (json.str(get(root, "name")) == null) return workloadError(path.?, "expected a name string");
+    if (get(root, "tx") == null) return workloadError(path.?, "missing tx");
+    if (get(root, "accounts") == null) return workloadError(path.?, "missing accounts");
     const limit: Gas = @intCast(field(get(root, "tx"), "gas_limit"));
     analysis.init();
     if (destination) |d| {
@@ -228,7 +241,6 @@ fn run(args: *Args) c_int {
         var rc = runTrace(out, root, mode, cold, profile, limit);
         if (c.ferror(out) != 0) rc = 1;
         if (c.fclose(out) != 0) rc = 1;
-        doc.deinit();
         return rc;
     }
     var cache: World = undefined;
@@ -266,7 +278,6 @@ fn run(args: *Args) c_int {
     c.free(name);
     c.free(samples);
     evm.clear(&cache.arena);
-    doc.deinit();
     return 0;
 }
 

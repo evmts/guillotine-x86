@@ -12,6 +12,30 @@ tier_promotions blocks_compiled compile_ns jumpdest_proofs sload_count sstore_co
 tload_count tstore_count keccak_count call_count create_count log_count""".split()
 
 
+def check_workload_errors(folder):
+    path = folder / "counter.json"
+
+    def reject(message):
+        result = subprocess.run([BENCH, "--workload", path], capture_output=True, text=True)
+        assert (result.returncode, result.stdout, result.stderr) == (2, "", message + "\n"), result
+
+    reject(f"Cannot load workload {path} (cannot open file)")
+    path.write_text("{")
+    reject(f"Cannot load workload {path} (expected key)")
+    workload = {"name": "counter", "accounts": [{"address": "0x111", "code": "0x5f546001015f5500"}],
+                "tx": {"caller": "0x123", "to": "0x111", "gas_limit": 1000000}}
+    path.write_text(json.dumps(workload))
+    reject(f"Cannot load workload {path} (expected a hardfork string)")
+    workload["hardfork"] = "OSAKA"
+    for key, reason in (("name", "expected a name string"), ("tx", "missing tx"),
+                        ("accounts", "missing accounts")):
+        path.write_text(json.dumps({k: v for k, v in workload.items() if k != key}))
+        reject(f"Cannot load workload {path} ({reason})")
+    workload["hardfork"] = "LONDON"
+    path.write_text(json.dumps(workload))
+    reject(f'Workload {path} uses unsupported hardfork "LONDON". Choose CANCUN, PRAGUE or OSAKA')
+
+
 def check(folder, code, child=None, *, file=False):
     workload = {"name": 'trace "test"', "hardfork": "OSAKA",
                 "accounts": [{"address": "0x111", "code": "0x" + code}],
@@ -63,6 +87,7 @@ def check(folder, code, child=None, *, file=False):
 
 with TemporaryDirectory() as tmp:
     root = Path(tmp)
+    check_workload_errors(root)
     steps, p = check(root, "60026003015f5260205ff3")
     assert steps[0]["gas"] == 979000 and steps[0]["stack"] == []
     assert steps[2]["stack"] == ["0x2", "0x3"] and steps[2]["pc"] == 4
