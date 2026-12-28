@@ -18,10 +18,28 @@ def fmt(ns):
 
 def main():
     rows = {}
-    for line in open(sys.argv[1]):
-        f = line.split()
-        if len(f) >= 7 and f[0] in ("warm", "cold") and f[6] == "PASS":
-            rows.setdefault(f[1], {})[f[0]] = (int(f[2]), float(f[4]), float(f[5]))
+    with open(sys.argv[1]) as log:
+        lines = [line.split() for line in log if line.strip()]
+    if not lines or lines.pop() != ["mismatches", "0"]:
+        sys.exit("expected a completed comparison with zero mismatches")
+    for fields in lines:
+        if (fields[1:4] == ["median", "speed", "ratio"]
+                or fields[1:5] == ["median", "speedup", "over", "baseline"]):
+            continue
+        if (len(fields) not in (7, 8) or fields[0] not in ("warm", "cold")
+                or fields[6] != "PASS" or fields[2] != fields[3]
+                or not all(n.isdecimal() for n in fields[2:6])):
+            sys.exit(f"invalid comparison row: {fields}")
+        mode, name = fields[:2]
+        gas, zig, x86 = int(fields[2]), int(fields[4]), int(fields[5])
+        pair = rows.setdefault(name, {})
+        if mode in pair or not zig or not x86:
+            sys.exit(f"duplicate or invalid measurement for {name} {mode}")
+        pair[mode] = gas, zig, x86
+    if len(rows) != 45 or any(len(pair) != 2 for pair in rows.values()):
+        sys.exit("expected 45 distinct workloads, each with warm and cold timings")
+    if any(pair["warm"][0] != pair["cold"][0] for pair in rows.values()):
+        sys.exit("gas differs between warm and cold runs")
     print("| Workload | Gas | Warm x86 | Warm vs Zig | Cold x86 | Cold vs Zig |")
     print("| --- | ---: | ---: | ---: | ---: | ---: |")
     ratios = {"warm": [], "cold": []}
